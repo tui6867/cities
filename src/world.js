@@ -1,0 +1,260 @@
+export const clamp=(x,min,max)=>Math.min(max,Math.max(min,x));
+export const mix=(a,b,t)=>a+(b-a)*t;
+export const delta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
+export const dist=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
+export const heading=(a,b)=>Math.atan2(b.x-a.x,a.z-b.z);
+export function random(seed) {
+  return ()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+}
+export function move(p,side=0,forward=0,up=0) {
+  const s=Math.sin(p.yaw), c=Math.cos(p.yaw);
+  return {x:p.x+side*c+forward*s,z:p.z+side*s-forward*c,y:p.y+up,yaw:p.yaw};
+}
+export class Grid {
+  constructor(size) {this.size=size;this.cells=new Map();}
+  add(p,item=p) {
+    const k=Math.floor(p.x/this.size)*65536+Math.floor(p.z/this.size);
+    if(!this.cells.has(k))this.cells.set(k,[]);
+    this.cells.get(k).push(item);
+  }
+  near(p,r) {
+    const out=[],s=this.size;
+    for(let x=Math.floor((p.x-r)/s);x<=Math.floor((p.x+r)/s);x++)
+      for(let z=Math.floor((p.z-r)/s);z<=Math.floor((p.z+r)/s);z++){
+        const cell=this.cells.get(x*65536+z);
+        if(cell)out.push(...cell);
+      }
+    return out;
+  }
+}
+const streetNames='Alder Westland Birch Hawthorn Carlton King Union Pacific Cedar Crown Sunset Orchard River Pine Queens Madison Grant Bell Wellington Hudson Franklin Park Oak Broad Market Garden Canal Ash York Brighton Stone Mill Beacon Kent Fulton Lake Silver Cherry Washington Summer Linden'.split(' ');
+export function roadName(seg) {
+  if(seg.highway)return seg.ramp?'Expressway ramp':`M${seg.seed%9+1} Expressway`;
+  return streetNames[seg.seed%streetNames.length]+(seg.lanes>=2?' Avenue':seg.one?' Lane':' Street');
+}
+function curve(a,b,dx,dz,ex,ez) {
+  const len=dist(a,b), tangent=len*.36, count=clamp(Math.ceil(len/4),3,110);
+  const pts=[];
+  for(let i=0;i<=count;i++){
+    const t=i/count, u=1-t, f=t*t*(3-2*t);
+    const p={
+      x:mix(a.x,b.x,f)+3*t*u*tangent*(u*dx+t*ex),
+      z:mix(a.z,b.z,f)+3*t*u*tangent*(u*dz+t*ez),
+      y:mix(a.y,b.y,t), d:0
+    };
+    if(i) p.d=pts[i-1].d+dist(p,pts[i-1]);
+    pts.push(p);
+  }
+  for(let i=0;i<=count;i++)pts[i].yaw=heading(pts[Math.max(0,i-1)],pts[Math.min(count,i+1)]);
+  return pts;
+}
+export function sample(pts,d) {
+  let lo=0,hi=pts.length-1;
+  while(hi-lo>1) {const k=(lo+hi)>>1; if(pts[k].d<=d)lo=k;else hi=k;}
+  const a=pts[lo],b=pts[hi],t=clamp((d-a.d)/(b.d-a.d||1),0,1);
+  return {x:mix(a.x,b.x,t),z:mix(a.z,b.z,t),y:mix(a.y,b.y,t),yaw:a.yaw+delta(a.yaw,b.yaw)*t};
+}
+export function onEdge(e,d,lane=0) {
+  const p=sample(e.seg.pts,e.rev?e.len-d:d);
+  if(e.rev)p.yaw+=Math.PI;
+  return move(p,(lane-(e.seg.one?(e.seg.lanes-1)*.5:-.5))*3.55);
+}
+function edge(seg,rev,graph) {
+  const from=rev?seg.b:seg.a, to=rev?seg.a:seg.b;
+  const e={from,to,len:seg.len,seg,rev};
+  e.start=onEdge(e,0).yaw; e.end=onEdge(e,e.len).yaw;
+  from[graph].push(e);
+  return e;
+}
+export function path(start,goal,graph='out') {
+  const cost=new Map([[start,0]]),via=new Map(),open=new Set([start]);
+  while(open.size){
+    let p, best=Infinity;
+    for(const n of open){const score=cost.get(n)+dist(n,goal);if(score<best){best=score;p=n;}}
+    if(p===goal){
+      const list=[];
+      while(p!==start){const e=via.get(p);list.push(e);p=e.from;}
+      return list.reverse();
+    }
+    open.delete(p);
+    for(const e of p[graph]){
+      const c=cost.get(p)+e.len;
+      if(c<(cost.get(e.to)??Infinity)){cost.set(e.to,c);via.set(e.to,e);open.add(e.to);}
+    }
+  }
+  return null;
+}
+const names={35500:'West End',16856:'Lakeview',27282:'Central',21220:'East Market',12311:'Union',25416:'Union',17696:'Pine Grove',26770:'Old Town',25610:'Harbor',28037:'Kings Park',36236:'Riverside',24403:'Mill Hill',12096:'East Point'};
+function metro(world) {
+  const {city,nodes,tracks}=world, lines=[], stations=[];
+  const platforms=tracks.filter(s=>/Metro Station/i.test(s.type));
+  const links=new Map(city.segments.filter(s=>s[10]==='Metro Line').map(s=>[s[1],s[2]]));
+  const entrances=city.buildings.filter(b=>/Metro/i.test(b[8])&&!/Pillar|Sub Building/i.test(b[8])).map(([id,x,y,z])=>({x,y,z,id}));
+  for(const line of city.transit.filter(t=>t.type==='Metro')){
+    const seen=new Set(),stops=[];
+    for(let id=line.first;nodes.has(id)&&!seen.has(id);id=links.get(id)) {
+      seen.add(id);
+      const stop=nodes.get(id);
+      const score=t=>dist(t.mid,stop)+Math.abs(t.mid.y-stop.y)*4;
+      const track=platforms.slice().sort((a,b)=>score(a)-score(b))[0];
+      if(!track||score(track)>125)continue;
+      let station=stations.find(st=>st.track===track);
+      if(!station) {
+        const p=track.mid;
+        const entry=entrances.slice().sort((a,b)=>dist(a,p)-dist(b,p))[0];
+        const entryPos=entry&&dist(entry,p)<120?entry:{x:p.x,y:world.ground(p),z:p.z};
+        const curb=world.nearest(entryPos,110);
+        station={track,p,entry:{...entryPos,yaw:curb?heading(entryPos,curb):p.yaw},
+          name:(city.source==='BigDog'&&names[track.id])||`Station ${stations.length+1}`,curb,services:[]};
+        stations.push(station);
+      }
+      stops.push(station);
+    }
+    if(stops.length<2)continue;
+    const service={number:line.number,stops,legs:[]};
+    for(let i=0;i<stops.length;i++){
+      const a=stops[i],b=stops[(i+1)%stops.length];
+      const route=stationRoute(a,b);
+      service.legs.push(route);
+      a.services.push({service,index:i,route,next:b});
+    }
+    lines.push(service);
+  }
+  world.stations=stations;world.lines=lines;
+}
+function stationRoute(a,b){
+  let best=Infinity, points=null;
+  for(const x of [a.track.a,a.track.b]) for(const y of [b.track.a,b.track.b]){
+    const edges=path(x,y,'rail');
+    if(!edges)continue;
+    const len=edges.reduce((n,e)=>n+e.len,0);
+    if(len>=best)continue;
+    best=len;
+    function half(st,node){
+      const pts=st.track.pts;
+      return [st.p,...(node===st.track.a?pts.filter(p=>p.d<st.track.len/2).reverse():pts.filter(p=>p.d>st.track.len/2))];
+    }
+    points=half(a,x);
+    for(const e of edges)points.push(...(e.rev?e.seg.pts.slice().reverse():e.seg.pts).slice(1));
+    points.push(...half(b,y).reverse().slice(1));
+  }
+  const inferred=!points;
+  points=(points||[a.p,b.p]).filter((p,i,all)=>!i||dist(all[i-1],p)>.01).map(p=>({...p}));
+  for(let i=0;i<points.length;i++){
+    const p=points[i],prev=points[i-1];
+    p.d=prev?prev.d+dist(prev,p):0;
+    p.yaw=heading(prev||p,points[i+1]||p);
+  }
+  return {points,len:points.at(-1).d,inferred};
+}
+// The simulation stores stop links separately from the road graph. Project each
+// stop to its curb and follow directed streets between successive stop pairs.
+function buses(world){
+  const links=new Map(world.city.segments.filter(s=>s[10]==='Bus Line').map(s=>[s[1],s[2]]));
+  world.busStops=[];world.busLines=[];
+  for(const line of world.city.transit.filter(t=>t.type==='Bus')){
+    const seen=new Set(),stops=[];
+    for(let id=line.first;world.nodes.has(id)&&!seen.has(id);id=links.get(id)){
+      seen.add(id);
+      const p=world.nodes.get(id),r=world.nearest(p,36);
+      if(!r)continue;
+      const e=r.seg.edges[r.side<0?1:0]||r.seg.edges[0];
+      const d=e.rev?e.len-r.d:r.d;
+      stops.push({id,p,e,d,number:line.number,name:roadName(e.seg),index:stops.length});
+    }
+    if(stops.length<2)continue;
+    for(let i=0;i<stops.length;i++){
+      const a=stops[i],b=stops[(i+1)%stops.length];
+      a.next=b;
+      const direct=a.e===b.e&&b.d>a.d;
+      const between=direct?[]:path(a.e.to,b.e.from);
+      if(!between)continue;
+      a.route=direct?[a.e]:[a.e,...between,b.e];
+      a.len=direct?b.d-a.d:a.e.len-a.d+b.d+between.reduce((n,e)=>n+e.len,0);
+      if(a.len>2)world.busStops.push(a);
+    }
+    world.busLines.push(stops);
+  }
+}
+export class World {
+  constructor(city){
+    this.city=city;
+    this.nodes=new Map(city.nodes.map(([id,x,y,z,flags])=>[id,{id,x,y,z,flags,out:[],roads:[],rail:[]}]));
+    this.roads=[];this.tracks=[];this.edges=[];this.grid=new Grid(40);this.blocks=new Grid(65);
+    for(const rec of city.buildings){
+      const box=footprint(rec);
+      if(box)this.blocks.add(box);
+    }
+    for(const [id,na,nb,flags,dx,dz,ex,ez,density,seed,type] of city.segments){
+      const road=/road|highway|expressway/i.test(type),rail=/metro.*track|train.*track/i.test(type);
+      if(!road&&!rail)continue;
+      const a=this.nodes.get(na),b=this.nodes.get(nb);
+      if(!a||!b||dist(a,b)<.5)continue;
+      const pts=curve(a,b,dx,dz,ex,ez),len=pts.at(-1).d,mid=sample(pts,len/2);
+      const highway=/highway|expressway/i.test(type),ramp=/ramp/i.test(type);
+      const one=/oneway|1 way/i.test(type)||(highway&&!/twoway/i.test(type));
+      const lanes=ramp?1:/4 lane/i.test(type)&&one?4:/large|3 lane/i.test(type)||highway&&one?3:/medium|4 lane/i.test(type)||one?2:1;
+      const tunnel=/tunnel/i.test(type)||/^(Metro Track|Metro Station Track)$/i.test(type);
+      const elevated=/bridge|elevated/i.test(type),slope=/slope/i.test(type);
+      const width=road?(lanes*3.55*(one?.5:1)+(highway?1.36:.85)):4.2;
+      const limit=highway?(ramp?60:110):lanes>=2?60:/gravel/i.test(type)?30:40;
+      const seg={id,a,b,pts,len,mid,flags,density,seed,type,highway,ramp,one,lanes,tunnel,elevated,slope,width,limit};
+      if(rail){
+        this.tracks.push(seg);
+        if(type.includes('Metro')) {edge(seg,false,'rail');edge(seg,true,'rail');}
+        continue;
+      }
+      a.roads.push(seg); b.roads.push(seg);this.roads.push(seg);
+      seg.edges=[edge(seg,!!(flags&16)&&one,'out')];
+      if(!one)seg.edges.push(edge(seg,true,'out'));
+      this.edges.push(...seg.edges);
+      for(let i=1;i<pts.length;i++)this.grid.add(pts[i],{a:pts[i-1],b:pts[i],seg});
+    }
+    if(!this.roads.length)throw new Error('No recognizable roads in this city.');
+    for(const n of this.nodes.values()){
+      n.junction=n.roads.length>=3;
+      n.signal=n.junction&&!!(n.flags&0x800000)&&!n.roads.some(s=>s.highway);
+      n.radius=n.junction?Math.max(...n.roads.map(s=>s.width))+1.8:0;
+    }
+    metro(this);
+    buses(this);
+    const street=this.roads.find(r=>r.id===33549&&city.source==='BigDog')||this.roads.find(r=>r.type.includes('Medium Road')&&!r.tunnel)||this.roads[0];
+    const pick=(id,fn)=>this.roads.find(r=>r.id===id&&city.source==='BigDog')||this.roads.find(fn);
+    this.starts={Downtown:street,Expressway:pick(25,r=>r.highway&&!r.ramp&&!r.tunnel),Tunnel:pick(6848,r=>r.tunnel&&r.highway)||this.roads.find(r=>r.tunnel)};
+  }
+  height(p,data=this.city.terrain){
+    const x=clamp(p.x/16+540,0,1079.999),z=clamp(540-p.z/16,0,1079.999);
+    const i=Math.floor(z)*1081+Math.floor(x),u=x%1,v=z%1;
+    return mix(mix(data[i],data[i+1],u),mix(data[i+1081],data[i+1082],u),v)/64||0;
+  }
+  ground(p){return this.height(p);}
+  blocked(p){
+    for(const b of this.blocks.near(p,47)){
+      if(Math.abs(b.y-p.y)>5)continue;
+      const x=p.x-b.x,z=p.z-b.z,c=Math.cos(b.yaw),s=Math.sin(b.yaw);
+      if(Math.abs(x*c+z*s)<b.W/2+.3&&Math.abs(z*c-x*s)<b.D/2+.3)return true;
+    }
+    return false;
+  }
+  nearest(p,r=24,old=null) {
+    let best,score=Infinity;
+    for(const {a,b,seg} of this.grid.near(p,r+6)){
+      const dx=b.x-a.x,dz=b.z-a.z;
+      const t=clamp(((p.x-a.x)*dx+(p.z-a.z)*dz)/(dx*dx+dz*dz||1),0,1);
+      const x=a.x+t*dx,z=a.z+t*dz,y=mix(a.y,b.y,t);
+      const gap=Math.hypot(p.x-x,p.z-z),dy=p.y===undefined?0:Math.abs(p.y-y);
+      const connected=!old||old.a===seg.a||old.b===seg.a||old.a===seg.b||old.b===seg.b;
+      const penalty=gap+dy*2-(old===seg?.65:0)+(connected?0:3);
+      if(gap>r||penalty>=score)continue;
+      score=penalty;
+      const yaw=heading(a,b);
+      best={seg,x,y,z,d:mix(a.d,b.d,t),yaw,gap,dy,side:(p.x-x)*Math.cos(yaw)+(p.z-z)*Math.sin(yaw)};
+    }
+    return best;
+  }
+}
+export function footprint([id,x,y,z,angle,w,l,level,type]){
+  if(!type||/Pole|Junction|Pillar|Boulder|Rock|Connection|Spawn|Metro|Wind Turbine|forest|Extractor|sub building|drain pipe/i.test(type))return;
+  const house=/^L\d|villa|detached/i.test(type);
+  return {x,y,z,yaw:-angle,house,W:clamp(w*8*(house?.63:.86),5,64),D:clamp(l*8*(house?.56:.8),5,64)};
+}

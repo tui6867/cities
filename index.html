@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Streetlevel · City drive</title>
+  <style>/*__STYLE__*/</style>
+</head>
+<body>
+  <canvas id="world" aria-label="Three-dimensional city"></canvas>
+  <div id="shade"></div>
+  <div id="hud" hidden>
+    <header>
+      <div class="brand"><svg viewBox="0 0 48 30" aria-hidden="true"><path fill="currentColor" d="M0 29 15 1h9L9 29zm14 0L29 1h8L22 29zm13 0 10-19 9 19z"/></svg>STREET<span>LEVEL</span></div>
+      <div class="city"><i data-icon="pin"></i><b id="city"></b></div>
+      <div class="spacer"></div>
+      <div class="glass status"><i data-icon="clock"></i><span id="clock">16:20</span><em></em><span id="cash">$0</span></div>
+      <button id="sound" class="glass square" aria-label="Toggle sound" title="Engine sound"><i data-icon="mute"></i></button>
+      <button class="glass square" data-panel="menu" title="Pause · Esc" aria-label="Pause and settings"><i data-icon="pause"></i></button>
+    </header>
+    <div id="task" class="glass" hidden></div>
+    <div id="notice" class="glass" hidden></div>
+    <button id="minimap" data-panel="map" title="City map · M" aria-label="City map">
+      <canvas id="mini" width="520" height="336"></canvas>
+      <div class="mapname"><i data-icon="pin"></i><b id="street"></b><kbd>M</kbd></div>
+    </button>
+    <div id="hints"><div id="action"></div><div id="keys" class="glass"></div></div>
+    <div id="instruments">
+      <div id="limit">60</div>
+      <div id="dial">
+        <svg viewBox="0 0 210 155"><path id="backArc"/><path id="speedArc"/><g id="ticks"></g></svg>
+        <div id="speed">0</div><div class="units"><b id="gear">D</b> KM/H</div>
+      </div>
+    </div>
+  </div>
+  <div id="loading"><div class="brand">STREET<span>LEVEL</span></div><div id="message">Opening the city…</div><progress></progress></div>
+  <div id="overlay" hidden>
+    <section role="dialog" aria-modal="true" aria-labelledby="title">
+      <div class="panelhead"><div><div id="eyebrow"></div><h1 id="title"></h1></div><button class="square" id="close" aria-label="Close"><i data-icon="close"></i></button></div>
+      <div id="panel"></div>
+    </section>
+  </div>
+  <input type="file" id="file" accept=".crp" hidden>
+  <script id="data" type="application/octet-stream">__CITY__</script>
+  <script>/*__GAME__*/</script>
+</body>
+</html>
