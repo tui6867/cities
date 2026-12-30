@@ -1,7 +1,9 @@
 import * as T from 'three';
-import {artwork,coupe} from './art.js';
+import {artwork,coupe,poseCoupe} from './art.js';
 import {Batch,Scenery,vehicles,lining,track} from './city.js';
-import {move,sample,delta,mix} from './world.js';
+import {move} from './world.js';
+import {CameraRig} from './camera.js';
+import {trafficPose} from './vehicle.js';
 
 function metroScene(art,service) {
   const {route,next,index}=service;
@@ -107,6 +109,7 @@ export class Renderer {
     this.web.shadowMap.enabled=true;this.web.shadowMap.type=T.PCFShadowMap;
     this.scene=new T.Scene();
     this.camera=new T.PerspectiveCamera(62,1,.085,1200);
+    this.rig=new CameraRig();
     this.scene.add(this.camera);
     this.art=artwork();this.scene.environment=this.art.sky;this.scene.environmentIntensity=1.03;
     this.scene.fog=new T.Fog(0xd6e3e9,125,485);
@@ -138,8 +141,9 @@ export class Renderer {
     this.low=low;this.web.shadowMap.enabled=!low;this.resize();
   }
   frame(game,dt) {
-    const p=game.p,drive=game.mode==='drive',ride=game.mode==='ride',platform=game.mode==='platform';
+    const drive=game.mode==='drive',ride=game.mode==='ride',platform=game.mode==='platform';
     const metro=ride||platform,bus=game.mode==='bus',dark=metro||!!game.road?.seg.tunnel&&(drive||bus);
+    const p=bus?trafficPose(game.world,game.bus,game.p,true,true):game.p;
     this.surface.visible=!metro;
     this.cabin.visible=ride;
     if(this.metro)this.metro.building.visible=this.metro.train.visible=false;
@@ -158,16 +162,11 @@ export class Renderer {
     }else{
       this.city.update(p);
       const c=game.car;
-      this.car.visible=!bus&&(!drive||game.view!==1);
-      this.bus.visible=bus&&game.busView===0;
       if(bus){
-        const a=game.bus.edge,dir=a.rev?-1:1;
         this.bus.position.set(p.x,p.y+.03,p.z);
-        this.bus.rotation.set(Math.atan2(dir*(a.seg.b.y-a.seg.a.y),a.len),-p.yaw,0,'YXZ');
+        this.bus.rotation.set(p.tilt,-p.yaw,p.roll,'YXZ');
       }
-      this.car.position.set(c.x,c.y+.018,c.z);
-      this.car.rotation.set(c.tilt-c.acc*.003,-c.yaw,-c.steer*Math.min(.05,Math.abs(c.v)*.003),'YXZ');
-      this.car.userData.tail.color.set(c.acc<-1?0xff6142:0xff1b16);
+      poseCoupe(this.car,c);
       this.drawTraffic(game,this.city.lights);
     }
     this.scene.background=dark?this.dark:this.art.sky;
@@ -182,33 +181,14 @@ export class Renderer {
     this.sun.target.position.set(focus.x,focus.y,focus.z);
     this.sun.position.set(focus.x+86,focus.y+135,focus.z-44);
     const camera=this.camera;
-    let eye,target;
-    if(drive){
-      if(game.cameraReset||this.yaw===undefined)this.yaw=p.yaw;
-      this.yaw+=delta(this.yaw,p.yaw)*(1-Math.exp(-dt*8.5));
-      const q={...p,yaw:this.yaw+game.look};
-      const distance=game.view===2?12:game.view===1?-1.27:7.65;
-      const h=game.view===2?(dark?4.6:6.25):game.view===1?1.34:3.05;
-      eye=move(q,0,-distance,h-Math.sin(p.tilt)*distance);
-      target=move(q,0,game.view===1?20:6.7,game.view===1?1.14:.63);
-      target.y+=Math.sin(p.tilt)*(game.view===1?20:6.7);
-      if(!game.dragging)game.look*=Math.exp(-dt*5);
-    }else if(bus){
-      if(game.cameraReset)this.yaw=p.yaw;
-      this.yaw+=delta(this.yaw,p.yaw)*(1-Math.exp(-dt*7));
-      const q={...p,yaw:this.yaw+game.look};
-      eye=move(q,0,game.busView?3.9:-14.6,game.busView?2.1:dark?4.4:5.7);
-      target=move(q,0,12,1.28);
-      if(!game.dragging)game.look*=Math.exp(-dt*4);
-    }else{
-      eye=move(p,0,0,ride?2.3:1.68);
-      target=move({...p,yaw:p.yaw+game.look},0,8,eye.y-p.y+game.pitch*8);
-      if(ride)target.y+=sample(game.service.route.points,game.travel+8).y-p.y;
-    }
+    const {eye,target,fov}=this.rig.update(game,dt,this.city.obstacles,p);
+    this.car.visible=!bus&&(!drive||!this.rig.hideVehicle);
+    this.bus.visible=bus&&!this.rig.hideVehicle;
+    if((drive||bus)&&!this.rig.hideVehicle)this.art.subject.set(p.x,p.y+(bus?1.65:.8),p.z);
+    else this.art.subject.copy(eye);
+    camera.up.set(0,1,0);
     camera.position.set(eye.x,eye.y,eye.z);camera.lookAt(target.x,target.y,target.z);
-    const fov=drive?59+Math.min(9,Math.abs(p.v)*.29):ride?67:74;
-    camera.fov=mix(camera.fov,fov,1-Math.exp(-dt*7));camera.updateProjectionMatrix();
-    game.cameraReset=false;
+    if(Math.abs(camera.fov-fov)>.001){camera.fov=fov;camera.updateProjectionMatrix();}
     this.web.render(this.scene,camera);
   }
 }

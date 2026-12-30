@@ -2,6 +2,7 @@ import {convert,unpack} from './crp.js';
 import {World,clamp,dist,heading,delta,roadName} from './world.js';
 import {Game} from './sim.js';
 import {Renderer} from './render.js';
+import {presets,saveViews,viewRanges} from './camera.js';
 import {drawMap,mapEvents} from './map.js';
 
 const $=id=>document.getElementById(id);
@@ -17,6 +18,7 @@ const icons={
   map:'M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15',
   load:'M3 15v6h18v-6M12 16V3m-5 5 5-5 5 5',
   car:'M3 11l2-6h14l2 6M3 11h18v7H3zM5 18v2M19 18v2M6 14h2m8 0h2',
+  camera:'M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 11-8 0 4 4 0 018 0',
   help:'M22 12A10 10 0 112 12a10 10 0 0120 0M9 9a3 3 0 116 0q0 2-3 4v1m0 3v.1',
 };
 const icon=k=>`<i><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[k]}"/></svg></i>`;
@@ -36,7 +38,7 @@ function updateHud(){
   const drive=g.mode==='drive',walk=g.mode==='walk',platform=g.mode==='platform',ride=g.mode==='ride';
   const bus=g.mode==='bus',km=Math.round(Math.abs(ride?g.trainSpeed:bus?g.p.v:g.car.v)*3.6);
   $('instruments').hidden=!drive&&!ride&&!bus;$('limit').hidden=ride;
-  $('speed').textContent=km;$('gear').textContent=ride?'M'+g.service.service.number:bus?'B'+g.busStop.number:g.car.v<-.2?'R':'D';
+  $('speed').textContent=km;$('gear').textContent=ride?'M'+g.service.service.number:bus?'B'+g.busStop.number:g.car.gear<0?'R':'D';
   $('speedArc').setAttribute('d',arc(clamp(km/180,.013,1)));
   $('limit').textContent=g.road?.seg.limit||40;
   $('cash').textContent=`$${g.money}`;
@@ -48,7 +50,7 @@ function updateHud(){
   let keys='',action='',title='',subtitle='';
   if(walk||drive){
     keys=key('controls',drive?'Drive':'Walk','WASD')+key('KeyF',drive?'Exit':'Enter')+key('KeyJ','Jobs')+
-         key('KeyC',drive?'Camera':'Look',drive?'C':'Drag')+key('KeyM','Map');
+         (drive?key('KeyC','Camera'):key('KeyV','Level'))+key('KeyM','Map');
     if(!drive||km<7){
       if(range<39)action=key('KeyE',`<b class="blue">M</b>Enter ${st.name}`);
       if(g.nearbyBuses.length)action+=key('KeyB','Board bus');
@@ -97,9 +99,10 @@ function close(){
 function panel(name) {
   if(!g)return;
   if(open===name)return close();
+  releaseLook();
   open=name;pressed.clear();$('overlay').hidden=false;$('overlay').className=name;
   $('eyebrow').textContent=`Streetlevel   /   ${g.world.city.name}`;
-  const title={menu:'Paused',map:'City map',jobs:'Jobs',controls:'Controls',convert:'City converter',bus:'Choose a bus'}[name];
+  const title={menu:'Paused',map:'City map',jobs:'Jobs',controls:'Controls',convert:'City converter',bus:'Choose a bus',camera:'Driving cameras'}[name];
   $('title').textContent=title;
   const body=$('panel');body.replaceChildren();
   const txt=(text,cls='')=>{const p=document.createElement('p');p.className=cls;p.textContent=text;body.append(p);return p;};
@@ -119,12 +122,37 @@ function panel(name) {
     row('City map','Roads, metro stations and fast travel',()=>panel('map'),'map','M');
     row('Jobs',`${g.jobs} completed · $${g.money} earned`,()=>panel('jobs'),'job','J');
     row('Import a save','Convert a local .crp or export this city',()=>panel('convert'),'load');
+    row('Driving cameras','Adjust each view separately',()=>panel('camera'),'camera','C');
     row('Controls','Driving, walking and metro trips',()=>panel('controls'),'help');
     tools([
       ['Steering assist: '+(g.assist?'On':'Off'),e=>{g.assist=!g.assist;e.target.textContent='Steering assist: '+(g.assist?'On':'Off');}],
       ['Graphics: '+(renderer.low?'Eco':'High'),e=>{renderer.quality(!renderer.low);e.target.textContent='Graphics: '+(renderer.low?'Eco':'High');}],
       ['Traffic: '+g.traffic.limit,e=>{g.traffic.limit=({95:150,150:45,45:95})[g.traffic.limit];e.target.textContent='Traffic: '+g.traffic.limit;}]
     ]);
+  }else if(name==='camera'){
+    const {views}=renderer.rig;
+    const tabs=document.createElement('div');tabs.className='tools view-tabs';body.append(tabs);
+    const form=document.createElement('div');form.className='view-settings';body.append(form);
+    const select=i=>{
+      g.view=i;g.cameraReset=true;
+      [...tabs.children].forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
+      form.replaceChildren();
+      for(const [field,title,min,max,step,unit] of viewRanges(i)){
+        const label=document.createElement('label'),slider=document.createElement('input'),value=document.createElement('output');
+        Object.assign(slider,{type:'range',min,max,step,value:views[i][field]});
+        slider.setAttribute('aria-label',title);
+        const display=()=>{value.textContent=`${Number(slider.value)}${unit==='°'?'':' '}${unit}`;};
+        slider.oninput=()=>{views[i][field]=Number(slider.value);display();saveViews(views);};
+        display();label.append(title,value,slider);form.append(label);
+      }
+    };
+    views.forEach((view,i)=>{
+      const b=document.createElement('button');b.textContent=view.name;b.onclick=()=>select(i);tabs.append(b);
+    });
+    select(g.view);
+    txt('Drag with either mouse button to look around. Press V to recenter. Higher smoothing softens changes in road height.');
+    tools([['Reset this view',()=>{views[g.view]={...presets[g.view]};saveViews(views);select(g.view);}],
+      ['Back',()=>panel('menu')],['Resume',close]]);
   }else if(name==='map'){
     body.innerHTML='<canvas id="big"></canvas><div id="legend">Click a road or metro stop to travel. Drag to pan, scroll to zoom. Travel cancels an active job.</div>';
     const travel=fn=>{g.job=null;g.route=[];fn();close();};
@@ -156,7 +184,7 @@ function panel(name) {
     }
   }else if(name==='controls'){
     for(const [key,description] of [
-      ['W / S','Accelerate · brake, then reverse'],['A / D','Steer or turn on foot'],['Space','Hard brake'],['C · Drag','Cycle cameras · look around'],['F','Leave or enter car · return to street'],['E','Enter station · board · leave train at a stop'],['Q','Switch platform or direction'],['B','Choose a bus at a stop · leave bus'],['Shift','Run · speed up transit journey'],['R','Recover vehicle'],['M / J / Esc','City map · jobs · pause']
+      ['W / S','Accelerate · hold to brake, then reverse'],['A / D','Steer or turn on foot'],['Space','Hard brake'],['C / V','Cycle cameras · recenter view'],['Left or right drag','Look around · release to hold the view'],['F','Leave or enter car · return to street'],['E','Enter station · board · leave train at a stop'],['Q','Switch platform or direction'],['B','Choose a bus at a stop · leave bus'],['Shift','Run · speed up transit journey'],['R','Recover vehicle'],['M / J / Esc','City map · jobs · pause']
     ])txt(`${key}    —    ${description}`);
     tools([['Back',()=>panel('menu')],['Resume',close]]);
   }else if(name==='convert'){
@@ -200,9 +228,13 @@ function act(code){
   if(code==='Escape')return open?close():panel('menu');
   if(code==='KeyM'||code==='KeyJ')return panel(code==='KeyM'?'map':'jobs');
   if(code==='controls')return panel('controls');
+  if(open==='menu'&&code==='KeyC')return panel('camera');
   if(open)return;
-  if(code==='KeyC'&&g.mode==='drive'){g.view=(g.view+1)%3;g.cameraReset=true;}
+  if(code==='KeyC'&&g.mode==='drive'){
+    g.view=(g.view+1)%presets.length;g.cameraReset=true;g.say(`${presets[g.view].name}  ·  V to recenter`,1.6);
+  }
   if(code==='KeyC'&&g.mode==='bus'){g.busView=1-g.busView;g.cameraReset=true;}
+  if(code==='KeyV')return g.recenter();
   if(code==='KeyB'&&['drive','walk'].includes(g.mode)){
     if(Math.abs(g.car.v)>2)return g.say('Stop to board a bus');
     if(!g.nearbyBuses.length)return g.say('Open the map and choose Nearest bus');
@@ -228,17 +260,34 @@ addEventListener('keydown',e=>{
   pressed.add(e.code);if(!e.repeat)act(e.code);
 });
 addEventListener('keyup',e=>pressed.delete(e.code));
-addEventListener('blur',()=>{pressed.clear();if(g)g.dragging=false;});
+const canvas=$('world');
+let pointer=null;
+function releaseLook(e){
+  if(!pointer||e&&pointer.id!==e.pointerId)return;
+  const {id}=pointer;
+  pointer=null;g.dragging=false;
+  if(canvas.hasPointerCapture(id))canvas.releasePointerCapture(id);
+}
+function clearInput(){pressed.clear();releaseLook();}
+addEventListener('blur',clearInput);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearInput();});
 addEventListener('resize',()=>renderer?.resize());
-$('world').onpointerdown=e=>{if(g){g.dragging=true;$('world').setPointerCapture(e.pointerId);}};
-$('world').onpointermove=e=>{
-  if(!g?.dragging)return;
-  if(g.mode==='drive'||g.mode==='bus')g.look-=e.movementX*.007;
-  else if(g.mode==='ride')g.look=clamp(g.look+e.movementX*.004,-1.05,1.05);
-  else g.p.yaw+=e.movementX*.005;
-  g.pitch=clamp(g.pitch-e.movementY*.004,-.65,.55);
+for(const event of ['contextmenu','selectstart','dragstart','auxclick']){
+  for(const el of [canvas,$('hud')])el.addEventListener(event,e=>e.preventDefault());
+}
+canvas.onpointerdown=e=>{
+  if(!g||open||pointer||!e.isPrimary||![0,2].includes(e.button))return;
+  e.preventDefault();
+  canvas.setPointerCapture(e.pointerId);
+  pointer={id:e.pointerId,mask:e.button===2?2:1,x:e.clientX,y:e.clientY};g.dragging=true;
 };
-$('world').onpointerup=$('world').onpointercancel=()=>{g.dragging=false;};
+canvas.onpointermove=e=>{
+  if(!pointer||pointer.id!==e.pointerId)return;
+  if(open||!(e.buttons&pointer.mask))return releaseLook(e);
+  g.rotateView(e.clientX-pointer.x,e.clientY-pointer.y);
+  pointer.x=e.clientX;pointer.y=e.clientY;
+};
+canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=releaseLook;
 $('sound').onclick=async()=>{
   if(!sound){
     const ctx=new AudioContext(),osc=ctx.createOscillator(),gain=ctx.createGain(),filter=ctx.createBiquadFilter();

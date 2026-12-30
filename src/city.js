@@ -1,5 +1,7 @@
 import * as T from 'three';
-import {dist,move,sample,random,footprint} from './world.js';
+import {dist,move,sample,random,footprint,stripCorners,vergeWidth} from './world.js';
+import {CameraObstacles} from './camera.js';
+import {trafficPose} from './vehicle.js';
 import {label} from './art.js';
 import {signal} from './sim.js';
 
@@ -12,6 +14,7 @@ const rgb=c=>{
 export class Batch {
   constructor(art) { this.art=art;this.parts=new Map();this.lights=[]; }
   quad(mat,a,b,c,d,col=0xffffff,w=1,h=1,u=0,v=0) {
+    if(this.solid)this.obstacles?.add(a,b,c,d);
     let data=this.parts.get(mat);
     if(!data)this.parts.set(mat,data={p:[],uv:[],colors:[],idx:[]});
     const i=data.p.length/3, color=rgb(col);
@@ -30,7 +33,7 @@ export class Batch {
     this.quad(this.art.plain,f,e,b,a,c);
   }
   strip(a,b,x1,x2,y1,y2,col,mat=this.art.plain){
-    this.quad(mat,move(a,x1,0,y1),move(a,x2,0,y2),move(b,x2,0,y2),move(b,x1,0,y1),col,
+    this.quad(mat,...stripCorners(a,b,x1,x2,y1,y2),col,
       Math.max(1,Math.round(Math.abs(x2-x1)/3.55)),dist(a,b)/7,0,(a.d||0)/7);
   }
   sign(p,text,w,h,bg,fg='white'){
@@ -39,7 +42,7 @@ export class Batch {
     this.quad(this.art.labels.get(key),move(p,-w/2),move(p,w/2),move(p,w/2,0,h),move(p,-w/2,0,h));
   }
   finish() {
-    const group=new T.Group();group.userData.lights=this.lights;
+    const group=new T.Group();group.userData.lights=this.lights;group.userData.obstacles=this.obstacles;
     for(const [material,{p,uv,colors,idx}] of this.parts){
       const geo=new T.BufferGeometry();
       geo.setAttribute('position',new T.Float32BufferAttribute(p,3));
@@ -70,15 +73,19 @@ function building(batch,record) {
   const style=office?2:house?1:[0,1,2,3,3,0][id%6];
   const tone=[0xf1e9dc,0xbcc7ca,0xfff9ec,0xd5d6cf,0xffeadb][id%5];
   const bx=(a,b,c,u,v,q,col)=>batch.box(move(p,a,b,c),u,v,q,col);
+  batch.solid=true;
   bx(0,0,-4,W+1,4.3,D+1,0x898982);
   batch.box(move(p,0,0,.25),W,H,D,tone,batch.art.building[style],Math.max(2,Math.round(W/3.25))/6,floors/6);
   bx(0,0,H+.25,W+.38,.38,D+.38,0x66696c);
   bx(W*.18,0,H+.61,W*.33,1.25,D*.38,0xa8a59d);
+  batch.solid=false;
   if(!house){
     for(let j=0;j<3;j++) bx(-W*.29,2*j-2,H+.62,1.58,.83,1.72,0xb4b6b8);
     for(const side of [-1,1]){
+      batch.solid=true;
       bx(0,side*D*.5,.2,W*.98,3.2,.42,0x263c49);
       bx(0,side*(D*.5+.42),3.25,W+1,.35,1.45,[0xa44e36,0x303c41,0xdabe8a,0x32625c][id%4]);
+      batch.solid=false;
       bx(0,side*(D*.5+.24),.3,1.64,2.72,.06,0x506575);
       bx(0,side*(D*.5+.3),.3,.054,2.72,.04,0xc1c7c8);
       if(id%3!==0){
@@ -114,18 +121,20 @@ export function lining(batch,a,b,w,roof=true,rail=false){
 }
 function road(batch,r,world) {
   const {pts,width:w,tunnel,highway,elevated,slope}=r;
-  const verge=highway?.58:r.lanes>=2?5.5:2.9;
+  const verge=vergeWidth(r);
   const from=r.a.radius,to=r.len-r.b.radius;
   const gravel=r.type.includes('Gravel');
   for(let j=1;j<pts.length;j++){
     const a=pts[j-1],b=pts[j],d=(a.d+b.d)*.5;
     const strip=(l,u,y,c,mat)=>batch.strip(a,b,l,u,y,y,c,mat);
+    batch.solid=true;
     strip(-w,w,0,gravel?0xdfc592:0xffffff,gravel?batch.art.tile:batch.art.asphalt);
     if(tunnel||slope)lining(batch,a,b,w+verge,tunnel);
     if(elevated||highway||tunnel){
       strip(-w-verge,w+verge,-.24,0x68686a);
       for(const s of [-1,1])batch.strip(a,b,s*w,s*w,-.65,.01,0x84868c);
     }
+    batch.solid=false;
     if(d<from||d>to)continue;
     if(!gravel){
       const step=3.55,count=r.lanes*(r.one?1:2);
@@ -139,6 +148,7 @@ function road(batch,r,world) {
     }
     for(const s of [-1,1]){
       if(!gravel)strip(s*(w-.59),s*(w-.44),.032,highway&&s===(r.flags&16?1:-1)?0xffce68:0xfefcf4);
+      batch.solid=true;
       if(!highway&&!tunnel&&!slope){
         strip(s*w,s*(w+verge),.15,0xe1e0dd,batch.art.tile);
         batch.strip(a,b,s*w,s*w,-.6,.15,0xbcb9af);
@@ -151,6 +161,7 @@ function road(batch,r,world) {
         strip(x-.12,x+.12,.715,0xe1dcd2);
         batch.box(move(a,x),.12,.68,.14,0x7b7d7d);
       }
+      batch.solid=false;
     }
   }
   if(elevated)for(let d=14;d<r.len;d+=30){
@@ -160,8 +171,10 @@ function road(batch,r,world) {
     const under=world.grid.near(p,w*.52+12).some(({a,seg})=>
       seg!==r&&!seg.tunnel&&a.y<p.y-3&&dist(a,p)<seg.width+w*.4+2);
     if(height<3||under)continue;
+    batch.solid=true;
     batch.box(move(p,0,0,-height),Math.min(w*.61,3.2),height-.25,2.3,0x999892);
     batch.box(move(p,0,0,-1.19),w*1.65,.95,2.86,0x878890);
+    batch.solid=false;
   }
   if(!tunnel&&!slope){
     for(let d=from+8;d<to-3;d+=16){
@@ -259,6 +272,8 @@ export class Scenery {
   }
   tile(x,z,key){
     const b=new Batch(this.art),w=this.world,tile=this.tiles.get(key);
+    b.obstacles=new CameraObstacles();
+    b.solid=true;
     const grid=[];
     const step=8, n=SIZE/step;
     for(let i=0;i<=n;i++)for(let j=0;j<=n;j++){
@@ -279,14 +294,17 @@ export class Scenery {
         b.quad(this.art.plain,up(d),up(p),up(c),up(a),0x43869b);
       }
     }
+    b.solid=false;
     if(tile){
       for(const r of tile.roads)road(b,r,w);
       for(const r of tile.tracks)if(!r.tunnel){
         for(let i=1;i<r.pts.length;i++)track(b,r.pts[i-1],r.pts[i]);
       }
       for(const rec of tile.buildings)building(b,rec);
+      b.solid=true;
       for(const st of tile.stations)station(b,st);
       for(const s of tile.stops)busStop(b,s);
+      b.solid=false;
       for(const p of tile.trees){
         const seed=Math.abs(Math.floor(p.x*91+p.z*67));
         if(seed%3===0)continue;
@@ -311,42 +329,50 @@ export class Scenery {
       o.removeFromParent();for(const m of o.children)m.geometry.dispose();this.cache.delete(key);
     }
     this.lights=[...this.cache.values()].flatMap(g=>g.userData.lights);
+    this.obstacles=[...this.cache.values()].map(g=>g.userData.obstacles);
   }
 }
 export function vehicles(scene) {
-  const geom=new T.BoxGeometry(),dummy=new T.Object3D();
+  const geom=new T.BoxGeometry(),dummy=new T.Object3D(),root=new T.Object3D();
   const mesh=new T.InstancedMesh(geom,new T.MeshLambertMaterial(),2700);
   mesh.frustumCulled=false;mesh.castShadow=true;mesh.receiveShadow=true;scene.add(mesh);
   const palette=[0xedd9c1,0xe5e7e8,0x5b6772,0x25486c,0x8a2821,0x182c32,0x9babb5,0xe9b03a,0x293340,0xfaf7ea];
   return (game,lights)=>{
     let i=0;
-    function put(p,x,y,z,w,h,l,color){
+    function place(p){
+      root.position.set(p.x,p.y,p.z);
+      root.rotation.set(p.tilt||0,-p.yaw,p.roll||0,'YXZ');
+      root.updateMatrix();
+    }
+    function put(x,y,z,w,h,l,color){
       if(i>=2700)return;
-      const q=move(p,x,z,y);
-      dummy.position.set(q.x,q.y,q.z);dummy.rotation.y=-p.yaw;dummy.scale.set(w,h,l);dummy.updateMatrix();
+      dummy.position.set(x,y,-z);dummy.scale.set(w,h,l);dummy.updateMatrix();
+      dummy.matrix.premultiply(root.matrix);
       mesh.setMatrixAt(i,dummy.matrix);mesh.setColorAt(i++,rgb(color));
     }
     for(const c of game.traffic.cars){
-      const p=c.p,col=palette[c.color],v=c.color%4===1;
-      if(dist(game.p,p)>370)continue;
-      put(p,0,.579,0,1.84,.715,4.34,col);
-      put(p,0,.035,0,1.84,.034,4.28,0x282a2c);
-      put(p,0,1.101,-.21,1.67,v?.71:.5,v?3.24:2.55,0x1d3442);
-      put(p,0,v?1.46:1.38,-.21,1.71,.115,v?3.18:2.42,col);
-      put(p,0,.37,-2.178,1.73,.14,.055,0x222629);
-      put(p,0,.57,-2.186,.41,.124,.04,0xeae8da);
+      const range=dist(game.p,c.p),col=palette[c.color],v=c.color%4===1;
+      if(range>370)continue;
+      place(trafficPose(game.world,c,c.p,range<105));
+      put(0,.579,0,1.84,.715,4.34,col);
+      put(0,.035,0,1.84,.034,4.28,0x282a2c);
+      put(0,1.101,-.21,1.67,v?.71:.5,v?3.24:2.55,0x1d3442);
+      put(0,v?1.46:1.38,-.21,1.71,.115,v?3.18:2.42,col);
+      put(0,.37,-2.178,1.73,.14,.055,0x222629);
+      put(0,.57,-2.186,.41,.124,.04,0xeae8da);
       for(const s of [-1,1]){
-        put(p,.83*s,1.127,-.14,.08,v?.71:.5,.14,col);
-        put(p,.966*s,.984,.82,.23,.135,.23,col);
-        put(p,.656*s,.747,-2.193,.46,.142,.075,c.acc<-1?0xff3210:0x9e1512);
-        put(p,.656*s,.748,2.158,.405,.16,.1,0xffffe9);
-        for(const j of [-1,1])put(p,s*.849,.32,1.38*j,.205,.634,.663,0x171b20);
+        put(.83*s,1.127,-.14,.08,v?.71:.5,.14,col);
+        put(.966*s,.984,.82,.23,.135,.23,col);
+        put(.656*s,.747,-2.193,.46,.142,.075,c.acc<-1?0xff3210:0x9e1512);
+        put(.656*s,.748,2.158,.405,.16,.1,0xffffe9);
+        for(const j of [-1,1])put(s*.849,.32,1.38*j,.205,.634,.663,0x171b20);
       }
     }
     for(const {p,n} of lights||[]){
       if(dist(p,game.p)>190)continue;
+      place(p);
       const phase=signal(n,p.yaw,game.time);
-      for(let k=0;k<3;k++)put(p,0,.31+k*.43,-.045,.29,.294,.12,
+      for(let k=0;k<3;k++)put(0,.31+k*.43,-.045,.29,.294,.12,
         ['green','amber','red'][k]===phase?[0x28ff8b,0xffb000,0xff2815][k]:0x11191c);
     }
     mesh.count=i;mesh.instanceMatrix.needsUpdate=true;if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;

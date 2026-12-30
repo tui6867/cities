@@ -1,4 +1,5 @@
-import {clamp,delta,dist,heading,mix,move,onEdge,path,random,roadName,sample} from './world.js';
+import {clamp,delta,dist,heading,move,onEdge,path,random,roadName,sample} from './world.js';
+import {controls,groundCar} from './vehicle.js';
 
 export function signal(n,yaw,time) {
   if(!n.signal)return 'green';
@@ -104,7 +105,6 @@ export class Traffic {
     }
   }
 }
-const damp=(a,b,k,dt)=>mix(a,b,1-Math.exp(-dt*k));
 export class Game {
   constructor(world){
     this.world=world;
@@ -116,11 +116,32 @@ export class Game {
   spawn(seg,at=seg.len*.32,reverse=false){
     const e=seg.edges[reverse?1:0]||seg.edges[0];
     const p=onEdge(e,e.rev?seg.len-at:at,seg.lanes>1?1:0);
-    this.car={...p,v:0,steer:0,acc:0,tilt:0};
-    this.p=this.car;this.mode='drive';this.look=0;this.pitch=0;
-    this.road=this.world.nearest(p,25,seg);this.cameraReset=true;
+    this.car={...p,v:0,steer:0,acc:0,gear:1,shiftDelay:0,wheelAngle:0,lateral:0,spin:0,braking:false};
+    this.p=this.car;this.mode='drive';this.look=0;this.pitch=0;this.note='';
+    this.road=this.world.nearest(p,25,seg,true);this.cameraReset=true;
+    groundCar(this.world,this.car,this.road);
     this.traffic.cars=[];this.traffic.last=-10;this.traffic.populate(p);this.traffic.last=this.time;
     this.route=[];this.lastRoute=null;
+  }
+  get gaze(){return this.p.yaw+this.look;}
+  changeMode(mode,position){
+    const gaze=this.gaze;
+    this.mode=mode;this.p=position;this.cameraReset=true;
+    if(mode==='walk'||mode==='platform'){
+      this.p.yaw=gaze;this.look=0;
+    }else this.look=delta(position.yaw,gaze);
+  }
+  rotateView(dx,dy){
+    if(this.mode==='walk'||this.mode==='platform')this.p.yaw+=dx*.005;
+    else {
+      const orbit=(this.mode==='drive'&&this.view!==1)||(this.mode==='bus'&&!this.busView);
+      this.look=delta(0,this.look+dx*(orbit?-.006:.005));
+    }
+    this.pitch=clamp(this.pitch-dy*.004,-1.15,1.1);
+  }
+  recenter(){
+    this.look=0;this.pitch=0;this.cameraReset=true;
+    if(this.mode==='platform')this.p.yaw=this.service.route.points[0].yaw-Math.PI/2;
   }
   reset(){
     const near=this.world.nearest(this.p,150)||this.road;
@@ -144,15 +165,16 @@ export class Game {
     const e=stop.e;
     this.spawn(e.seg,e.rev?e.len-stop.d:stop.d,e.rev);
     this.p=move(onEdge(e,stop.d,e.seg.lanes-1),2.75,0,.17);
-    this.p.yaw-=Math.PI/2;this.mode='walk';
+    this.mode='walk';
   }
   board(stop){
     const edge=stop.e;
     const lane=edge.seg.lanes-1;
     const pos=onEdge(edge,stop.d,lane);
-    this.car.v=0;this.mode='bus';this.busStop=stop;this.wait=1.5;this.arrived=false;
+    if(this.mode!=='bus')this.busView=0;
+    this.car.v=0;this.busStop=stop;this.wait=1.5;this.arrived=false;
     this.bus={edge,d:stop.d,next:stop.route[1],lane,index:0,remaining:stop.len,v:0};
-    this.p={...pos,v:0};this.look=0;this.pitch=0;this.cameraReset=true;this.busView=0;
+    this.changeMode('bus',{...pos,v:0});
     this.traffic.cars=this.traffic.cars.filter(c=>dist(c.p,pos)>10);
   }
   busStep(dt) {
@@ -200,30 +222,29 @@ export class Game {
     this.p.y=st.entry.y;this.cameraReset=true;
   }
   platform(st,index=0){
-    this.station=st;this.mode='platform';this.platformX=0;this.platformZ=0;
+    this.station=st;
     this.which=index;this.service=st.services[index];
     const first=this.service.route.points[0];
-    this.p=move(first,4,0,1.05);this.p.yaw=first.yaw-.9;
-    this.wait=0;this.look=0;this.pitch=0;this.cameraReset=true;
+    this.changeMode('platform',move(first,4,0,1.05));
+    this.wait=0;
   }
   interact(code){
     const {st,range}=this.nearestStation;
     if(code==='KeyB'&&this.mode==='bus'&&this.arrived){
       const s=this.busStop.next;
-      this.p=move(onEdge(s.e,s.d,s.e.seg.lanes-1),2.8,0,.16);
-      this.p.yaw-=Math.PI/2;this.mode='walk';this.cameraReset=true;this.look=0;
+      this.changeMode('walk',move(onEdge(s.e,s.d,s.e.seg.lanes-1),2.8,0,.16));
       this.road=this.world.nearest(this.car,25);
       return;
     }
     if(code==='KeyF'){
       if(this.mode==='drive'){
         if(Math.abs(this.car.v)>2)return this.say('Stop before leaving the car');
-        this.car.v=0;this.car.acc=0;this.p=move(this.car,1.65);this.mode='walk';this.look=0;
+        this.car.v=0;this.car.acc=0;this.changeMode('walk',move(this.car,1.65));
       }else if(this.mode==='walk'){
         if(dist(this.car,this.p)>6)return this.say('Move closer to your car · R to recover');
-        this.p=this.car;this.mode='drive';this.cameraReset=true;
+        this.changeMode('drive',this.car);
       }else if(this.mode==='platform'){
-        this.p=move(this.station.entry,0,6);this.mode='walk';this.pitch=0;this.cameraReset=true;
+        this.changeMode('walk',move(this.station.entry,0,6));
       }
       return;
     }
@@ -238,8 +259,8 @@ export class Game {
       if(Math.abs(this.car.v)>2)return this.say('Stop to enter the station');
       this.car.v=0;this.car.acc=0;this.platform(st);
     }else if(this.mode==='platform'){
-      this.mode='ride';this.travel=0;this.trainSpeed=0;this.wait=1.25;this.look=0;this.pitch=0;
-      this.cameraReset=true;this.arrived=false;
+      this.changeMode('ride',sample(this.service.route.points,0));
+      this.travel=0;this.trainSpeed=0;this.wait=1.25;this.arrived=false;
     }else if(this.mode==='ride'&&this.arrived){
       const {service,index,next}=this.service;
       this.platform(next,next.services.findIndex(s=>s.service===service&&s.index===(index+1)%service.stops.length));
@@ -250,7 +271,8 @@ export class Game {
     if(this.arrived){
       this.wait-=dt;
       if(this.wait<=0){this.service=next.services.find(o=>o.service===service&&o.index===(index+1)%service.stops.length);
-        this.travel=0;this.arrived=false;this.wait=.6;this.cameraReset=true;}
+        this.changeMode('ride',sample(this.service.route.points,0));
+        this.travel=0;this.arrived=false;this.wait=.6;}
       return;
     }
     dt*=fast?6:1;
@@ -306,42 +328,27 @@ export class Game {
   }
   drive(dt,input){
     const p=this.car,prev=this.road;
-    const {throttle,turn,brake}=input;
-    const speed=Math.abs(p.v),s=prev?.seg;
-    const accel=brake?-Math.sign(p.v)*12:throttle*p.v<0?throttle*9:
-      throttle>0?5.7/(1+speed*.026):throttle<0?-3.2:0;
-    p.acc=damp(p.acc,accel,brake?18:9,dt);
-    p.v=clamp(p.v+p.acc*dt,-10,52);
-    const drag=(.23+.0021*speed*speed+(!throttle?.38:0))*dt;
-    p.v=Math.sign(p.v)*Math.max(0,Math.abs(p.v)-drag);
-    if((brake&&speed<.45)||(!throttle&&Math.abs(p.v)<.09)){p.v=0;p.acc=0;}
-    p.steer=damp(p.steer,turn,turn?7:10,dt);
-    const steering=.57/(1+speed*.035+speed*speed*.012);
-    let yawRate=p.v*Math.tan(steering*p.steer)/2.68;
-    if(this.assist&&prev&&!turn&&p.v>2&&prev.gap<s.width+1){
-      const dir=Math.cos(prev.yaw-p.yaw)<0?-1:1;
-      const look=sample(s.pts,prev.d+dir*(3+speed*.45));
-      const error=delta(p.yaw,look.yaw+(dir<0?Math.PI:0));
-      if(Math.abs(error)<.38)yawRate+=clamp(error*2.9,-.6,.6);
-    }
-    p.yaw+=yawRate*dt;
-    const next=move(p,0,p.v*dt);
-    const r=this.world.nearest(next,30,s);
+    const before={x:p.x,y:p.y,z:p.z};
+    const yawRate=controls(p,prev,input,this.assist,dt);
+    const next=move({...before,yaw:p.yaw+yawRate*dt},0,p.v*dt);
+    const r=this.world.nearest(next,30,prev.seg,true);
     if(r&&r.dy<4){
-      const edge=r.seg.width-.82,atNode=r.d<r.seg.a.radius||r.d>r.seg.len-r.seg.b.radius;
+      const edge=r.seg.width-1.07;
+      const atNode=dist(next,r.seg.a)<r.seg.a.radius||dist(next,r.seg.b)<r.seg.b.radius;
       if(r.gap>edge&&!atNode){
         if(r.seg.highway||r.seg.elevated||r.seg.tunnel||r.seg.slope){
           const wall=move(r,Math.sign(r.side)*edge);
           next.x=wall.x;next.z=wall.z;
-          const h=r.yaw+(Math.cos(p.yaw-r.yaw)<0?Math.PI:0);
-          p.yaw+=delta(p.yaw,h)*.24;p.v*=Math.exp(-dt*3);
+          const h=r.yaw+(Math.cos(next.yaw-r.yaw)<0?Math.PI:0);
+          const impact=delta(next.yaw,h);
+          next.yaw+=impact*(1-Math.exp(-dt*16));
+          // Sliding along a guardrail should shed only the speed into it.
+          p.v*=Math.exp(-dt*10*Math.abs(Math.sin(impact)));
         } else if(r.gap>edge+1.3){
           p.v*=Math.exp(-dt*2.6);
           if(r.gap>edge+4.2&&r.gap>(prev?.gap||0)){p.v=0;return;}
         }
       }
-      next.y=r.y;
-      this.road=r;
     } else {p.v=0;return;}
     for(const o of this.traffic.cars){
       if(Math.abs(o.p.y-p.y)>2.3||dist(o.p,next)>4.7)continue;
@@ -350,8 +357,9 @@ export class Game {
         p.v*=.3;p.acc=0;return;
       }
     }
-    p.tilt=damp(p.tilt,Math.atan2((next.y-p.y)*Math.sign(p.v),Math.max(.01,dist(next,p))),9,dt);
     Object.assign(p,next);
+    this.road=r;
+    groundCar(this.world,p,r,dt,before);
     this.navigate();
     if(this.job?.seg&&dist(p,this.job.target)<14&&Math.abs(p.y-this.job.target.y)<3&&Math.abs(p.v)<1.6)this.complete();
   }
@@ -372,7 +380,7 @@ export class Game {
     else {
       const p=this.p;
       p.yaw+=input.turn*dt*2;
-      const q=move(p,input.side*dt*4,input.throttle*dt*(input.fast?8:4));
+      const q=move(p,(input.side||0)*dt*4,input.throttle*dt*(input.fast?8:4));
       if(this.mode==='walk'){
         const r=this.world.nearest(q,22);
         q.y=r&&r.gap<r.seg.width+2&&r.dy<3?r.y+.15:this.world.ground(q)+.2;

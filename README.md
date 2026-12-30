@@ -8,12 +8,15 @@ The starting point is Grant Avenue beside Central metro. **J → Metro courier**
 
 ## Controls
 
-- **WASD / arrows:** accelerate, brake, reverse and steer. At walking speed, A/D turn. Drag the mouse to look around. **Space** applies the hard brake.
-- **C:** chase, hood and high cameras. On a bus, switch between exterior and front views.
+- **W / S or up / down:** accelerate or brake. Keep holding the opposite direction through a brief stop to change between forward and reverse. **Space** brakes to a stop and holds the car there.
+- **A / D or left / right:** steer or turn on foot. **Z / X** sidestep on foot.
+- **Left or right mouse drag:** look around. Release to hold that view. **V** recenters on the vehicle, faces the track on a platform or levels the view on foot.
+- **C:** cycle chase, first person and distant chase. On a bus, switch between exterior and front views.
+- **Esc → Driving cameras:** adjust height, field of view and vertical smoothing for each driving view. Chase cameras also have a follow distance that increases with speed. Selecting a tab activates that view. Reset affects only the selected view. Settings persist when your browser permits local storage for the file.
 - **F:** leave a stopped car, re-enter it within six metres, or leave a station. **R** recovers the car on a nearby street.
 - **M:** city map. Click a road or station to travel there. Drag to pan, scroll to zoom. Use Expressway, Tunnel, Nearest metro or Nearest bus to try those modes quickly. Fast travel cancels an active job.
 - **J:** take a parcel, taxi or metro job. Driving jobs begin with cargo or passenger aboard. Follow the orange route and stop within 14 m of the target. Fares last for the session.
-- **E:** enter a nearby metro station, board, or step off during the stop. **Q** changes direction or switches lines at Union. You can walk the platform before boarding.
+- **E:** enter a nearby metro station, board, or step off during the stop. **Q** changes direction or switches lines at Union. You can walk the platform before boarding. Changing platforms and boarding preserve your viewing direction.
 - **B:** choose a line near a bus stop or leave a bus during a stop. **Shift** speeds up a transit trip or lets you run on foot.
 - **Esc:** pause, controls, traffic density, steering assist, graphics and conversion. Eco mode disables shadows. The speaker toggles synthesized engine sound.
 
@@ -52,7 +55,9 @@ The tests use BigDog and its extraction as local fixtures. The optional browser 
 
 Streetlevel is a read-only driving simulation. It does not modify saves or reproduce the original city economy. Positions, links, directions, elevation and stop order come from the save. The game creates its own vehicle bodies, facades, street and station labels, platforms and tunnel interiors. The city save contains model references rather than a complete library of renderable models. Graphics are procedural and stylized.
 
-Road widths, lane counts, driving side (right), speed limits and intersection geometry are inferred. Driving uses simplified bicycle steering, acceleration, drag and proximity collisions. Roadside barriers assist the player. AI cars use local car-following, lane changes, signals and junction reservations. They may clip, queue poorly, or choose a different lane through complex merges. No comparison against the base game's traffic has been established.
+Road widths, lane counts, driving side (right), speed limits and intersection geometry are inferred. Driving uses speed-sensitive bicycle steering, drag, surface-dependent grip and proximity collisions. Gravel has less grip than pavement. The player car samples the roadway beneath all four tires to follow slopes. At gaps between road meshes, the nearest edge supplies the missing height. Some sharp joins can still cause a bump. The body rides on a simplified spring, and the camera smooths height and grade independently.
+
+Roadside barriers assist the player. AI cars use local car-following, lane changes, signals and junction reservations. They may clip, queue poorly, or choose a different lane through complex merges. No comparison against the base game's traffic has been established.
 
 Boarding starts a service on demand. Bus stops are real stop records; bus paths are reconstructed on the directed graph and can take different streets. Metro journeys use enclosed corridors, including the approaches to the surface and elevated hub. Platform entry and street exit are transitions. Walking collision, water, portal cuts, intersections and distant scenery are approximations. No timetable, pedestrian population or mod-specific traffic rules are replayed.
 

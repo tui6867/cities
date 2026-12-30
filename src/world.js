@@ -12,6 +12,23 @@ export function move(p,side=0,forward=0,up=0) {
   const s=Math.sin(p.yaw), c=Math.cos(p.yaw);
   return {x:p.x+side*c+forward*s,z:p.z+side*s-forward*c,y:p.y+up,yaw:p.yaw};
 }
+// The renderer and tire contact queries share the same corners and diagonal.
+export function stripCorners(a,b,left,right,low=0,high=low){
+  return [move(a,left,0,low),move(a,right,0,high),move(b,right,0,high),move(b,left,0,low)];
+}
+function triangleHeight(p,a,b,c){
+  const bx=b.x-a.x,bz=b.z-a.z,cx=c.x-a.x,cz=c.z-a.z;
+  const det=bx*cz-bz*cx;
+  if(Math.abs(det)<1e-9)return;
+  const x=p.x-a.x,z=p.z-a.z;
+  const u=(x*cz-z*cx)/det,v=(bx*z-bz*x)/det;
+  if(u>=-1e-6&&v>=-1e-6&&u+v<=1.000001)return a.y+u*(b.y-a.y)+v*(c.y-a.y);
+}
+export function stripHeight(p,[a,b,c,d]){
+  return triangleHeight(p,a,b,c)??triangleHeight(p,a,c,d);
+}
+export const vergeWidth=r=>r.highway?.58:r.lanes>=2?5.5:2.9;
+const connected=(a,b)=>a===b||a.a===b.a||a.b===b.a||a.a===b.b||a.b===b.b;
 export class Grid {
   constructor(size) {this.size=size;this.cells=new Map();}
   add(p,item=p) {
@@ -293,18 +310,71 @@ export class World {
     }
     return false;
   }
-  nearest(p,r=24,old=null) {
+  wheelContacts(points,road){
+    const main=road.seg;
+    // Only test this deck and its adjoining strips. A bridge, parallel ramp
+    // or tunnel can occupy exactly the same horizontal position.
+    const sections=this.grid.near(road,26).filter(q=>connected(q.seg,main));
+    for(const pt of points){
+      let closest=Infinity,base,adjoining,adjoiningId,junction=false;
+      for(const section of sections){
+        const {a,b,seg}=section,w=seg.width;
+        if(Math.abs(a.x-pt.x)>w+8||Math.abs(a.z-pt.z)>w+8)continue;
+        const deck=section.deck??=stripCorners(a,b,-w,w);
+        const y=stripHeight(pt,deck);
+        if(y!==undefined){
+          if(seg===main)base=y;
+          else if(Math.abs(y-road.y)<1.4&&(adjoining===undefined||y>adjoining)){
+            adjoining=y;adjoiningId=seg.id;
+            const node=main.a===seg.a||main.a===seg.b?main.a:main.b;
+            junction=node.junction&&dist(pt,node)<node.radius*1.5;
+          }
+          continue;
+        }
+        if(seg!==main||base!==undefined)continue;
+        const dx=b.x-a.x,dz=b.z-a.z;
+        const t=clamp(((pt.x-a.x)*dx+(pt.z-a.z)*dz)/(dx*dx+dz*dz||1),0,1);
+        const gap=(pt.x-a.x-t*dx)**2+(pt.z-a.z-t*dz)**2;
+        if(gap>=closest)continue;
+        closest=gap;
+        // Extend the nearest edge over small holes in the existing road joins.
+        pt.y=mix(a.y,b.y,t);pt.surface='edge';pt.roadId=main.id;
+        const d=mix(a.d,b.d,.5);
+        if(gap>=w*w*.9&&!seg.highway&&!seg.tunnel&&!seg.slope&&d>=seg.a.radius&&d<=seg.len-seg.b.radius){
+          const side=Math.sign((pt.x-a.x)*Math.cos(a.yaw)+(pt.z-a.z)*Math.sin(a.yaw));
+          const curb=stripHeight(pt,stripCorners(a,b,side*w,side*(w+.22),.165))??
+            stripHeight(pt,stripCorners(a,b,side*w,side*(w+vergeWidth(seg)),.15));
+          if(curb!==undefined){pt.y=curb;pt.surface='curb';}
+        }
+      }
+      // At a same-level intersection the visible asphalt is the upper face,
+      // even while the closest centreline switches to a crossing street.
+      if(adjoining!==undefined&&(base===undefined||junction&&adjoining>base&&adjoining-base<.65)){
+        pt.y=adjoining;pt.roadId=adjoiningId;pt.surface='road';
+      }else if(base!==undefined){
+        pt.y=base;pt.roadId=main.id;pt.surface='road';
+      }else if(pt.surface===undefined){pt.y=road.y;pt.surface='edge';pt.roadId=main.id;}
+    }
+    return points;
+  }
+  nearest(p,r=24,old=null,stayConnected=false) {
     let best,score=Infinity;
     for(const {a,b,seg} of this.grid.near(p,r+6)){
+      const linked=!old||connected(old,seg);
+      if(stayConnected&&!linked)continue;
       const dx=b.x-a.x,dz=b.z-a.z;
       const t=clamp(((p.x-a.x)*dx+(p.z-a.z)*dz)/(dx*dx+dz*dz||1),0,1);
       const x=a.x+t*dx,z=a.z+t*dz,y=mix(a.y,b.y,t);
       const gap=Math.hypot(p.x-x,p.z-z),dy=p.y===undefined?0:Math.abs(p.y-y);
-      const connected=!old||old.a===seg.a||old.b===seg.a||old.a===seg.b||old.b===seg.b;
-      const penalty=gap+dy*2-(old===seg?.65:0)+(connected?0:3);
+      const yaw=heading(a,b);
+      // Only bias heading at actual intersections. A two-road bend must
+      // switch to its successor as soon as the vehicle reaches the join.
+      const crossing=stayConnected&&p.yaw!==undefined&&
+        ((seg.a.junction&&a.d<seg.a.radius)||(seg.b.junction&&b.d>seg.len-seg.b.radius));
+      const alignment=crossing?Math.abs(Math.sin(yaw-p.yaw))**2*Math.min(seg.width,6):0;
+      const penalty=gap+dy*2+alignment-(old===seg?.65:0)+(linked?0:3);
       if(gap>r||penalty>=score)continue;
       score=penalty;
-      const yaw=heading(a,b);
       best={seg,x,y,z,d:mix(a.d,b.d,t),yaw,gap,dy,side:(p.x-x)*Math.cos(yaw)+(p.z-z)*Math.sin(yaw)};
     }
     return best;

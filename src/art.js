@@ -1,5 +1,6 @@
 import * as T from 'three';
 import {random,mix,clamp} from './world.js';
+import {WHEELS,TIRE_RADIUS} from './vehicle.js';
 
 function paint(w,h,draw) {
   const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
@@ -133,9 +134,25 @@ export function artwork(){
     }
     noise(g,w,h,grain,rng);
   });
+  // Clear only the foliage between the lens and the vehicle. Treating each
+  // leaf billboard as a wall would jolt the chase camera on tree-lined roads.
+  const leaves=flat({map:tree(),alphaTest:.52}),subject=new T.Vector3();
+  leaves.onBeforeCompile=shader=>{
+    shader.uniforms.subject={value:subject};
+    shader.fragmentShader='uniform vec3 subject;\n'+shader.fragmentShader.replace(
+      '#include <alphatest_fragment>',`
+      #include <alphatest_fragment>
+      vec3 line = -(viewMatrix * vec4(subject, 1.0)).xyz;
+      float t = clamp(dot(vViewPosition, line) / max(dot(line, line), 0.001), 0.0, 1.0);
+      float gap = length(vViewPosition - t * line);
+      float fade = smoothstep(1.6, 2.5, gap);
+      float threshold = fract(dot(floor(gl_FragCoord.xy), vec2(0.75488, 0.56984)));
+      if (fade <= threshold) discard;
+    `);
+  };
   return {sky:sky(),plain:flat(),building:[0,1,2,3].map(i=>flat({map:facade(i)})),
     asphalt:flat({map:surface('#5b5d60',48,true)}),grass:flat({map:surface('#91a667',54)}),
-    tile:flat({map:surface('#c4c1b8',28)}),tree:flat({map:tree(),alphaTest:.52}),
+    tile:flat({map:surface('#c4c1b8',28)}),tree:leaves,subject,
     bright:new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide}),
     labels:new Map()};
 }
@@ -143,11 +160,12 @@ export function artwork(){
 // Original coupe body loft. Profiles run from nose to rear deck in local +Z.
 export function coupe() {
   const group=new T.Group();
+  const body=new T.Group();group.add(body);
   const finish=(color,metalness=.1,roughness=.4)=>new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide});
   const paintwork=finish('#ff571b',.55,.23),glass=finish('#162732',.64,.12),trim=finish('#14181d',.34,.31),silver=finish('#ced3cf',.83,.2);
   const tail=new T.MeshBasicMaterial({color:0xff2923});
-  const add=(geo,m,x=0,y=0,z=0)=>{
-    const obj=new T.Mesh(geo,m);obj.position.set(x,y,z);obj.castShadow=true;obj.receiveShadow=true;group.add(obj);return obj;
+  const add=(geo,m,x=0,y=0,z=0,parent=body)=>{
+    const obj=new T.Mesh(geo,m);obj.position.set(x,y,z);obj.castShadow=true;obj.receiveShadow=true;parent.add(obj);return obj;
   };
   const box=(x,y,z,w,h,d,mat)=>add(new T.BoxGeometry(w,h,d),mat,x,y,z);
   function loft(rows,mat) {
@@ -192,20 +210,41 @@ export function coupe() {
       pipe.rotation.x=Math.PI/2;
       add(new T.CircleGeometry(.057,18),trim,x*side,.293,2.328);
     }
-    for(const z of [-1.394,1.393]){
-      const wheel=add(new T.CylinderGeometry(.357,.357,.23,32),trim,side*.916,.35,z);
-      wheel.rotation.z=Math.PI/2;
-      const rim=add(new T.TorusGeometry(.241,.025,8,28),silver,side*1.037,.35,z);rim.rotation.y=Math.PI/2;
-      for(let i=0;i<5;i++)box(side*1.038,.35,z,.032,.475,.034,silver).rotation.x=i*Math.PI/5;
-    }
   }
+  const tire=new T.CylinderGeometry(TIRE_RADIUS,TIRE_RADIUS,.255,36);
+  const rim=new T.TorusGeometry(.241,.025,8,32),spoke=new T.BoxGeometry(.031,.476,.033);
+  const rubber=finish('#111316',.02,.84);
+  const wheels=WHEELS.map(({side,forward})=>{
+    const hub=new T.Group(),rotor=new T.Group();
+    group.add(hub);hub.add(rotor);hub.position.set(side,TIRE_RADIUS,-forward);
+    const outside=Math.sign(side)*.136;
+    add(tire,rubber,0,0,0,rotor).rotation.z=Math.PI/2;
+    add(rim,silver,outside,0,0,rotor).rotation.y=Math.PI/2;
+    for(let i=0;i<5;i++)add(spoke,silver,outside,0,0,rotor).rotation.x=i*Math.PI/5;
+    return {hub,rotor,front:forward>0};
+  });
   const blob=paint(128,128,(g,w,h)=>{
     const grad=g.createRadialGradient(64,64,10,64,64,64);
     grad.addColorStop(0,'#000d');grad.addColorStop(.65,'#0009');grad.addColorStop(1,'#0000');
     g.fillStyle=grad;g.fillRect(0,0,w,h);
   });
-  const shadow=add(new T.PlaneGeometry(3.5,6.75),new T.MeshBasicMaterial({map:blob,transparent:true,depthWrite:false}),0,.055,0);
+  const shadow=add(new T.PlaneGeometry(3.5,6.75),new T.MeshBasicMaterial({map:blob,transparent:true,depthWrite:false}),0,.055,0,group);
   shadow.rotation.x=-Math.PI/2;shadow.castShadow=false;
-  group.userData.tail=tail;
+  group.userData={tail,body,shadow,wheels};
   return group;
+}
+
+export function poseCoupe(model,car){
+  const {body,shadow,wheels,tail}=model.userData,s=car.suspension;
+  model.position.set(car.x,car.y,car.z);
+  model.rotation.y=-car.yaw;
+  body.position.y=.018+s.lift;
+  body.rotation.set(s.pitch,0,s.roll,'YXZ');
+  shadow.rotation.set(car.tilt-Math.PI/2,0,car.roll,'ZXY');
+  tail.color.set(car.braking?0xff6142:0xff1b16);
+  wheels.forEach(({hub,rotor,front},i)=>{
+    hub.position.y=car.contacts[i].y-car.y+TIRE_RADIUS/Math.cos(car.tilt);
+    hub.rotation.y=front?-car.wheelAngle:0;
+    rotor.rotation.x=car.spin;
+  });
 }
