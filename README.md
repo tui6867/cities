@@ -43,7 +43,8 @@ The tests use BigDog and its extraction as local fixtures. The optional browser 
 
 - The input was a workspace copy of the local Steam cloud save named `BigDog.crp`. The original was checked byte-for-byte after conversion. Its internal city name is **Lakedale**.
 - All four member payloads match the checksums recorded in [the package directory](extracted/BigDog/manifest.json). The two images were also exported as [Steam preview](extracted/BigDog/001-BigDog_SteamPreview.png) and [snapshot](extracted/BigDog/002-BigDog_Snapshot.png). The original wrapped image payloads are preserved alongside them.
-- [BigDog.city.json](BigDog.city.json) contains 6,176 nodes, 6,310 network segments, 5,485 building records, 229,382 tree positions, terrain and water grids, and 27 saved transit line records. Some building records represent service poles, boulders or invisible connection points.
+- [BigDog.city.json](BigDog.city.json) uses [city format 2](FORMAT.md). It contains 6,176 nodes, 6,310 network segments, 19,152 linked lane records, 5,485 building records, 229,382 tree positions with prefab references, 11,216 props and 27 transit line records. Some building records represent service poles, boulders or invisible connection points.
+- The converter also reads TM:PE configuration, full 3D network tangents, purchased tiles, districts, zoning blocks, resources, water sources and selected utility and simulation data. **Esc → Import a save → Export city data** downloads the decoded city. See [the layer inventory and limitations](FORMAT.md#additional-manager-findings) for coverage. Four zoning blocks have implausible positions; their IDs are in `zoning.outOfBounds`.
 - 2,688 segments were classified as roadway, including 264 ramps and 117 tunnels. Together the sampled road centrelines span about 205 km, counting the two carriageways of divided roads separately. There are four outbound highway ends, all at the map boundary.
 - 21 bus lines and two metro lines are rideable. The metro has 13 served platform tracks at 12 named locations; Union connects both services. All 22 directed metro legs route along the recovered metro track graph. The four mainline train records are retained; passenger mainline service is unimplemented.
 
@@ -55,4 +56,4 @@ Road widths, lane counts, driving side (right), speed limits and intersection ge
 
 Boarding starts a service on demand. Bus stops are real stop records; bus paths are reconstructed on the directed graph and can take different streets. Metro journeys use enclosed corridors, including the approaches to the surface and elevated hub. Platform entry and street exit are transitions. Walking collision, water, portal cuts, intersections and distant scenery are approximations. No timetable, pedestrian population or mod-specific traffic rules are replayed.
 
-See [implementation notes, resources and options](PLAN.md) for the format, architecture, validation and next steps.
+See the [format reference](FORMAT.md) and [implementation notes](PLAN.md) for architecture, validation and next steps.

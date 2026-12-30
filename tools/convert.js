@@ -21,6 +21,12 @@ console.log(`Extracted ${entries.length} members to ${dir}`);
 if (!process.argv.includes('--extract-only')) {
   const city=convert(pkg);
   fs.writeFileSync(base+'.city.json',JSON.stringify(city));
-  console.log(`${city.name} v${city.version}: ${city.nodes.length} nodes, ${city.segments.length} segments, ${city.buildings.length} buildings, ${city.trees.length/2} trees`);
+  console.log(`${city.name} v${city.version}, city format ${city.format}: ${city.nodes.length} nodes, ${city.segments.length} segments, ${city.laneCount} lane records`);
+  console.log(`${city.buildings.length} buildings, ${city.trees.length/2} trees (${new Set(city.treeTypes).size} types), ${city.props.length} props`);
+  const traffic=city.tmpe?.config;
+  if(traffic)console.log(`TM:PE: ${traffic.LaneConnections?.length??0} connections, ${traffic.LaneArrows?.length??0} arrows, ${traffic.LaneSpeedLimits?.length??0} speed limits, ${traffic.TimedLights?.length??0} timed signals`);
+  if(city.areas)console.log(`Purchased tiles: ${city.areas.purchased.join(', ')}`);
+  if(city.resources)console.log(`Resource layers: ${Object.keys(city.resources.layers).join(', ')}`);
+  if(city.zoning?.outOfBounds.length)console.warn(`Zoning blocks outside map bounds (preserved): ${city.zoning.outOfBounds.join(', ')}`);
   for(const warning of city.warnings) console.warn(warning);
 }

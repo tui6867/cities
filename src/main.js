@@ -161,12 +161,17 @@ function panel(name) {
     tools([['Back',()=>panel('menu')],['Resume',close]]);
   }else if(name==='convert'){
     const c=g.world.city;
-    txt(`${c.source}.crp · ${c.name} · simulation v${c.version}`);
+    txt(`${c.source}.crp · ${c.name} · simulation v${c.version} · city format ${c.format}`);
     txt(`${g.world.roads.length.toLocaleString()} roads · ${c.buildings.length.toLocaleString()} building records · ${g.world.lines.length} metro lines`);
+    if(c.format>=2){
+      txt(`${c.laneCount.toLocaleString()} lane records · ${c.props.length.toLocaleString()} props · ${new Set(c.treeTypes).size} vegetation types`);
+      if(c.tmpe?.config)txt(`TM:PE · ${c.tmpe.config.LaneConnections?.length??0} lane connections · ${c.tmpe.config.LaneSpeedLimits?.length??0} speed limits`);
+      if(c.zoning?.outOfBounds.length)txt(`${c.zoning.outOfBounds.length} zoning blocks flagged outside map bounds.`);
+    }
     for(const warning of c.warnings)txt(warning,'error');
     txt('Open a Cities: Skylines 1 save to build a standalone game. Everything stays in this browser. Tested with save version 121034.');
     row('Choose .crp file','Convert and download a playable HTML file',()=>$('file').click(),'load');
-    row('Export city data','Save the decoded geometry and transit records as JSON',()=>download(JSON.stringify(c),c.source+'.city.json','application/json'),'map');
+    row('Export city data','Save the decoded network, scenery, traffic and city layers as JSON',()=>download(JSON.stringify(c),c.source+'.city.json','application/json'),'map');
     const status=txt('');
     $('file').onchange=async()=>{
       const file=$('file').files[0];if(!file)return;

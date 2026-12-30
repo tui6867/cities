@@ -1,5 +1,9 @@
 // CS1 package directory (little endian) and simulation stream (big endian).
 // No deserialization into executable classes, mods or game libraries.
+import {readTrafficRecords} from './tmpe.js';
+import {readLayers} from './layers.js';
+
+export const CITY_FORMAT=2;
 const utf8 = new TextDecoder();
 function check(ok, message) {
   if (!ok) throw new Error(message);
@@ -28,6 +32,7 @@ class Stream {
   }
   b() { return this.bytes[this.take(1)]; }
   h() { return this.d.getUint16(this.take(2),this.le); }
+  u24() { return this.h()*256+this.b(); }
   u() { return this.d.getUint32(this.take(4),this.le); }
   f() { return this.d.getFloat32(this.take(4),this.le); }
   size() {
@@ -107,13 +112,22 @@ class Stream {
     for(let i=0;i<a.length;i+=stride) if(a[i]) ids.push([i/stride+1,a[i]]);
     return ids;
   }
-  prefabs(n,extra=0) {
+  palette(n,extra=0) {
     const indexes=this.array(2,n+extra);
     const names=Array.from({length:this.h()},()=>this.unique());
-    return Array.from(indexes.subarray(0,n),i=>names[i]||'');
+    return {indexes:indexes.subarray(0,n),names};
+  }
+  prefabs(n,extra=0) {
+    const {indexes,names}=this.palette(n,extra);
+    return Array.from(indexes,i=>names[i]||'');
+  }
+  vector() {
+    const p=[this.f(),this.f(),-this.f()];
+    check(p.every(Number.isFinite),`Non-finite vector at ${this.i-12}`);
+    return p;
   }
   xyz() {
-    const p=[this.f(),this.f(),-this.f()];
+    const p=this.vector();
     check(p.every(v=>Math.abs(v)<100000),`Invalid coordinates at ${this.i-12}`);
     return p.map(v=>Math.round(v*1000)/1000);
   }
@@ -145,81 +159,123 @@ export function unpack(bytes) {
   check(s.i<=base, 'Package entries overlap directory');
   return {name,version,revision,main,entries};
 }
-function section(data,name) {
+function stringToken(name) {
   let prev=128;
-  const token=[254,128,0,name.length];
+  const token=[128,0,name.length];
   for(const c of name) { const next=c.charCodeAt(0); token.push((next-prev)&255); prev=next; }
+  return token;
+}
+function section(data,name,next) {
+  const token=[254,...stringToken(name)];
   const i=find(data,token);
   check(i>=0,`Missing ${name} marker`);
-  return new Stream(data,i+token.length);
+  const start=i+token.length;
+  if(!next)return new Stream(data,start);
+  const end=find(data,[254,...stringToken(next)],start);
+  check(end>=start+2,`Missing ${next} boundary`);
+  // The following manager reference has a two-byte type ID before the marker.
+  return new Stream(data.subarray(start,end-2));
 }
 function networks(s) {
-  const lanes = s.array(2,262143);
-  let laneCount=0;
-  for(const flags of lanes) if(flags) laneCount++;
-  s.take(3*laneCount);
-  s.skip(1,laneCount,3); s.skip(2,laneCount);
-  const ids=s.ids(4,32768,2), n=ids.length;
+  const lanes=s.ids(2,262144).map(([id,flags])=>({id,flags,nextLane:s.u24(),segmentId:0}));
+  for(const key of ['reservedPrev','reservedNext','reservedFrame','lastReserveID']){
+    const values=s.array(key==='lastReserveID'?2:1,lanes.length);
+    lanes.forEach((lane,i)=>lane[key]=values[i]);
+  }
+  const byId=new Map(lanes.map(l=>[l.id,l]));
+  const nodeFlags=s.array(4,32767*2), ids=[];
+  for(let i=0;i<nodeFlags.length;i+=2)if(nodeFlags[i])ids.push(i/2+1);
+  const n=ids.length;
   s.skip(8,2*n); s.skip(1,n); s.skip(2,2*n);
-  const nodes=ids.map(([id,flags])=>{
+  const nodes=ids.map(id=>{
     const pos=s.xyz(), count=s.b();
     check(count<=8,'Invalid node degree');
-    s.take(2*count+4);
-    const building=s.h();
-    s.take(11);
-    return [id,...pos,flags,building];
+    const segmentIds=Array.from({length:count},()=>s.h());
+    const buildIndex=s.u(),building=s.h();
+    const links={segmentIds,buildIndex,flags2:nodeFlags[2*id-1],nextBuildingNode:s.h(),
+      laneId:s.u24(),laneOffset:s.b(),elevation:s.b(),heightOffset:s.b(),connectCount:s.b(),eventRoute:s.h()};
+    return [id,...pos,nodeFlags[2*id-2],building,null,links];
   });
   const segIds=s.ids(4,36864), m=segIds.length;
-  s.skip(4,36863); s.skip(8,2*m); s.skip(4,2*m);
+  const flags2=s.array(4,36863);
+  s.skip(8,2*m);
+  const lights=s.array(4,2*m);
   s.skip(1,m,3); s.skip(2,m); s.skip(1,m,2);
-  const segments=segIds.map(([id,flags])=>{
-    s.take(14);
-    const d=s.xyz(), e=s.xyz(), a=s.h(), b=s.h();
-    s.take(10);
+  const segments=segIds.map(([id,flags],i)=>{
+    const buildIndex=s.u(),modifiedIndex=s.u(),firstLane=s.u24(),pathId=s.u24();
+    for(let laneId=firstLane;laneId;){
+      const lane=byId.get(laneId);
+      check(lane,`Missing lane ${laneId} on segment ${id}`);
+      check(!lane.segmentId,`Cyclic or shared lane ${laneId} on segment ${id}`);
+      lane.segmentId=id;
+      laneId=lane.nextLane;
+    }
+    const startDirection=s.vector(),endDirection=s.vector(),a=s.h(),b=s.h();
+    const zoneBlocks=[s.h(),s.h(),s.h(),s.h()],trafficBuffer=s.h();
     const density=s.b(), seed=s.h();
-    s.take(8);
-    return [id,a,b,flags,d[0],d[2],e[0],e[2],density,seed];
+    const links={buildIndex,modifiedIndex,firstLane,pathId,startDirection,endDirection,zoneBlocks,
+      flags2:flags2[id-1],trafficBuffer,trafficLights:[lights[2*i],lights[2*i+1]],
+      overridePathLimit:!!s.b(),customTree:!!s.b(),leftFence:!!s.b(),rightFence:!!s.b(),
+      eventRoute:s.h(),nextEventSegment:s.h()};
+    // Keep format 1's millimetre-rounded X/Z columns for the existing renderer.
+    const [dx,dz,ex,ez]=[startDirection[0],startDirection[2],endDirection[0],endDirection[2]]
+      .map(v=>Math.round(v*1000)/1000);
+    return [id,a,b,flags,dx,dz,ex,ez,density,seed,null,links];
   });
   const names=s.prefabs(n+m,s.h()+s.h());
   const valid=new Set(nodes.map(a=>a[0]));
   segments.forEach((seg,i)=>{
     check(valid.has(seg[1]) && valid.has(seg[2]),`Bad link ${seg[0]}`);
-    seg.push(names[n+i]);
+    seg[10]=names[n+i];
   });
-  nodes.forEach((node,i)=>node.push(names[i]));
+  nodes.forEach((node,i)=>node[6]=names[i]);
   check(segments.some(a=>a[10]),'No network prefabs found');
-  return {nodes,segments,laneCount};
+  return {nodes,segments,lanes,laneCount:lanes.length};
 }
 function buildings(s) {
   const ids=s.ids(4,49152), n=ids.length;
-  s.skip(4,49151);
+  const flags2=s.array(4,49151);
   const extra=s.h()+s.h();
   const names=s.prefabs(n,extra);
   s.refs(extra+71);
   s.take(32);
-  s.skip(8,2*n); s.skip(2,n,13);
+  s.skip(8,2*n);
+  const netNode=s.array(2,n),subBuilding=s.array(2,n),waterSource=s.array(2,n);
+  s.skip(2,n,10);
   s.skip(1,n,15); s.skip(1,n*11); s.skip(1,n);
   const w=s.array(1,n), l=s.array(1,n);
   s.skip(1,n,9);
   const levels=s.array(1,n);
-  s.skip(4,n,2); s.skip(2,n,2); s.skip(4,n); s.skip(2,n,4);
+  s.skip(4,n,2);
+  const access=s.array(2,n),eventAccess=s.array(2,n);
+  s.skip(4,n); s.skip(2,n,4);
   s.skip(1,n,5); s.skip(2,n);
   for(let j=0;j<2;j++) for(let k=s.h();k;k--) {s.take(2);s.shared();}
-  return ids.map(([id],i)=>{
-    s.take(4);
+  return ids.map(([id,flags],i)=>{
+    const buildIndex=s.u();
     const p=s.xyz(),angle=s.f();
     s.take(4);
     check(Number.isFinite(angle),`Bad building angle ${id}`);
-    return [id,...p, +(angle%(2*Math.PI)).toFixed(4),w[i],l[i],levels[i],names[i]];
+    const links={flags,flags2:flags2[id-1],buildIndex,netNode:netNode[i],subBuilding:subBuilding[i],
+      waterSource:waterSource[i],accessSegment:access[i],eventAccessSegment:eventAccess[i]};
+    return [id,...p, +(angle%(2*Math.PI)).toFixed(4),w[i],l[i],levels[i],names[i],links];
   });
 }
 function trees(s) {
   const n=s.ids(2,262144).length;
-  s.prefabs(n);
+  const {indexes,names}=s.palette(n);
+  check(indexes.every(i=>i<names.length),'Invalid vegetation prefab index');
   const x=s.array(2,n), z=s.array(2,n);
   const result=[];
   for(let i=0;i<n;i++) result.push(x[i]<<16>>16, -(z[i]<<16>>16));
-  return result;
+  return {trees:result,treeTypes:Array.from(indexes),treePrefabs:names};
+}
+function props(s) {
+  const ids=s.ids(2,65536),n=ids.length,names=s.prefabs(n);
+  const x=s.array(2,n),z=s.array(2,n),angle=s.array(2,n);
+  const position=v=>(v<<16>>16)*.263671875;
+  // CS1 reconstructs prop Y on load. Keep the unsigned turn for exact round trips.
+  return ids.map(([id,flags],i)=>[id,position(x[i]),-position(z[i]),angle[i]*Math.PI/32768,names[i],flags,angle[i]]);
 }
 function transit(s) {
   const ids=s.ids(4,256), extra=s.h(), names=s.prefabs(ids.length,extra);
@@ -234,23 +290,61 @@ function transit(s) {
     return {id,number,first,color,length:Math.round(length),type:names[i]};
   });
 }
+function trafficManager(data,city) {
+  // SerializableDataExtension entries precede the built-in manager sections.
+  const end=find(data,[254,...stringToken('GameAreaManager')]);
+  const extensions=end<0?data:data.subarray(0,end);
+  const result={};
+  for(const [name,key] of [['TrafficManager_v1.0','config'],['TrafficManager_VersionInfo_v1.0','versionInfo'],['TMPE_Options','options']]){
+    const token=stringToken(name),at=find(extensions,token);
+    if(at<0)continue;
+    try {
+      const s=new Stream(extensions,at+token.length);
+      const size=s.u24();
+      const bytes=extensions.subarray(s.take(size),s.i);
+      if(key==='options')result.options=Array.from(bytes);
+      else if(key==='versionInfo')result.versionInfo=readTrafficRecords(bytes,'TrafficManager.State.VersionInfoConfiguration').VersionInfo;
+      else result.config=readTrafficRecords(bytes);
+    }catch(err){city.warnings.push(`TM:PE ${key}: ${err.message}`);}
+  }
+  if(result.config) {
+    const lanes=new Set(city.lanes.map(l=>l.id)),segments=new Set(city.segments.map(s=>s[0])),nodes=new Set(city.nodes.map(n=>n[0]));
+    const missing=new Set();
+    function validate(value) {
+      if(!value || typeof value!=='object')return;
+      for(const [key,id] of Object.entries(value)){
+        const ids=key==='nodeId'?nodes:key==='segmentId'?segments:/^(laneId|sourceLaneId|targetLaneId)$/.test(key)?lanes:null;
+        if(ids && id && !ids.has(id))missing.add(`${key} ${id}`);
+        if(typeof id==='object')validate(id);
+      }
+    }
+    validate(result.config);
+    if(missing.size)city.warnings.push(`TM:PE: ${missing.size} unresolved references (${[...missing].slice(0,3).join(', ')})`);
+  }
+  return Object.keys(result).length?result:null;
+}
 export function convert(pkg) {
   const data=pkg.entries.find(e=>e.type===52 && e.name.endsWith('_Data'))?.raw;
   const meta=pkg.entries.find(e=>e.type===101)?.raw;
   check(data && meta,'This package has no CS1 city save. Individual assets and maps cannot supply a city network.');
   const version=new Stream(data).u();
   const at=find(meta,new TextEncoder().encode('cityName'));
-  const city={format:1,name:at>=0?new Stream(meta,at+8,true).text():pkg.main,source:pkg.name,version,warnings:[]};
+  const city={format:CITY_FORMAT,name:at>=0?new Stream(meta,at+8,true).text():pkg.main,source:pkg.name,version,warnings:[]};
   if(version!==121034) city.warnings.push(`Unverified simulation version ${version}`);
   Object.assign(city,networks(section(data,'NetManager')));
-  const optional=(key,manager,parse)=>{
-    try {city[key]=parse(section(data,manager));}
-    catch(err) {city.warnings.push(`${key}: ${err.message}`);city[key]=[];}
+  const orphans=city.lanes.filter(l=>!l.segmentId).length;
+  if(orphans)city.warnings.push(`${orphans} lanes without a parent segment`);
+  const optional=(manager,parse,fallback=null,next)=>{
+    try {return parse(section(data,manager,next));}
+    catch(err) {city.warnings.push(`${manager}: ${err.message}`);return fallback;}
   };
-  optional('buildings','BuildingManager',buildings);
-  optional('transit','TransportManager',transit);
-  optional('trees','TreeManager',trees);
-  optional('terrain','TerrainManager',s=>Array.from(s.array(2,1081*1081)));
-  optional('water','WaterSimulation',s=>Array.from(s.array(2,1081*1081)));
+  city.buildings=optional('BuildingManager',buildings,[]);
+  city.transit=optional('TransportManager',transit,[]);
+  Object.assign(city,optional('TreeManager',trees,{trees:[],treeTypes:[],treePrefabs:[]}));
+  city.props=optional('PropManager',props,[]);
+  city.terrain=optional('TerrainManager',s=>Array.from(s.array(2,1081*1081)),[]);
+  city.water=optional('WaterSimulation',s=>Array.from(s.array(2,1081*1081)),[]);
+  city.tmpe=trafficManager(data,city);
+  if(version===121034)readLayers(city,optional);
   return city;
 }

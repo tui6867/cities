@@ -12,7 +12,9 @@ The version-specific field order was checked using the locally installed CS1 man
 
 **Coordinates.** Positions use metres, Y up, with Unity Z negated for the Three.js world. Terrain and water are 1,081 × 1,081 raw unsigned grids. The terrain sampler uses 16 m cells, 64 units per metre and grid index `(540 + x/16, 540 - z/16)`. Road and platform height comes from network nodes. Geometry between nodes is reconstructed. The tree coordinate pairs are signed fixed-point values with a scale of 0.263671875 m per unit.
 
-### JSON schema, format 1
+### JSON schema
+
+The current converter writes [format 2](FORMAT.md). The following format 1 fields remain available. Format 2 appends an association object to each node, segment and building tuple. The renderer and driving model still use the original columns.
 
 - `nodes`: `[id, x, y, z, flags, buildingId, prefab]`
 - `segments`: `[id, startId, endId, flags, startDirX, startDirZ, endDirX, endDirZ, density, nameSeed, prefab]`
@@ -31,7 +33,7 @@ The version-specific field order was checked using the locally installed CS1 man
 ## Validation and evidence boundaries
 
 - The original and workspace CRPs matched byte for byte. Each raw extracted file matched its directory checksum. Both PNGs decoded, at 644 × 360 and 400 × 224.
-- Ten Node tests cover malformed directory handling, city counts, road graph continuity, braking, traffic response, job rewards, station transfer, all 22 metro legs and 217 bus legs. The bus sweep disables traffic to isolate route connectivity. The two driving payout tests place the car at the goal to check the completion condition.
+- Node tests cover conversion and compatibility, malformed directory handling, city counts, road graph continuity, braking, traffic response, job rewards, station transfer, all 22 metro legs and 217 bus legs. The bus sweep disables traffic to isolate route connectivity. The two driving payout tests place the car at the goal to check the completion condition.
 - An Edge test loads the standalone file, enters Central, boards, samples the tunnel view, tests alighting, opens the map, visits a highway and road tunnel, takes a bus with traffic, accepts a delivery, accelerates, then converts and opens a second copy. The browser test advances part of the ride programmatically. Screenshots: [street](screens/downtown.jpg), [highway](screens/highway.jpg), [tunnel](screens/tunnel.jpg), [platform](screens/station.jpg), [metro](screens/rail.jpg), [bus](screens/bus.jpg), [map](screens/map.jpg).
 - Only the BigDog version is validated. The tests demonstrate connectivity and specific interactions; lane accuracy, sustained high-density behavior and frame times across different GPUs remain unmeasured.
 

@@ -14,9 +14,18 @@ try{
   await page.waitForFunction(()=>window.inspectCity||!document.querySelector('progress:indeterminate')&&document.querySelector('progress').hidden,null,{timeout:60000});
   console.log(await page.evaluate(()=>[document.getElementById('message').textContent,window.inspectCity?.renderer.web.info.render.calls,window.inspectCity?.renderer.web.info.render.triangles,performance.now()]));
   const press=k=>page.keyboard.press(k);
+  const checkFormat=async()=>{
+    const counts=await page.evaluate(()=>{
+      const {world}=window.inspectCity.g,c=world.city;
+      return [c.format,c.lanes.length,world.segmentLanes(21591).length,world.buildingNodes(4361).length,
+        c.tmpe.config.LaneConnections.length,c.props.length,c.resources.layers.forest.length,c.warnings.length];
+    });
+    assert.deepEqual(counts,[2,19152,4,113,33,11216,512*512,0]);
+  };
   const shot=async name=>{await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await page.screenshot({path:`screens/${name}.jpg`,quality:91,timeout:60000});};
   await shot('downtown');
   assert.ok(await page.evaluate(()=>!!window.inspectCity));
+  await checkFormat();
   if(!process.argv.includes('--short')){
     await press('e');await shot('station');
     await press('e');await shot('ride');
@@ -49,10 +58,15 @@ try{
     await page.keyboard.up('w');await shot('job');
     assert.ok(await page.evaluate(()=>window.inspectCity.g.job?.kind==='parcel'));
     await press('Escape');await page.getByText('Import a save',{exact:false}).first().click();
+    const exported=page.waitForEvent('download',{timeout:60000});
+    await page.getByText('Export city data',{exact:false}).first().click();
+    const data=await exported;
+    assert.ok(fs.readFileSync(await data.path()).equals(fs.readFileSync('BigDog.city.json')),'browser JSON differs from CLI export');
     const saved=page.waitForEvent('download',{timeout:60000});await page.setInputFiles('#file','BigDog.crp');
     const file=await saved;await file.saveAs('screens/converted.html');
     await page.goto(pathToFileURL('screens/converted.html')+'#debug');
     await page.waitForFunction(()=>window.inspectCity,null,{timeout:60000});
+    await checkFormat();
     console.log('Re-import',await page.evaluate(()=>window.inspectCity.g.world.city.name));
   }
   assert.deepEqual(errors,[]);

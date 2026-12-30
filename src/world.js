@@ -1,3 +1,5 @@
+import {CITY_FORMAT} from './crp.js';
+
 export const clamp=(x,min,max)=>Math.min(max,Math.max(min,x));
 export const mix=(a,b,t)=>a+(b-a)*t;
 export const delta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
@@ -176,16 +178,29 @@ function buses(world){
     world.busLines.push(stops);
   }
 }
+function cellAt(grid,{x,z}) {
+  if(!grid)return -1;
+  const {size,cellSize}=grid;
+  const col=Math.floor(x/cellSize+size/2),row=Math.floor(-z/cellSize+size/2);
+  return col>=0 && row>=0 && col<size && row<size ? row*size+col : -1;
+}
+
 export class World {
   constructor(city){
+    if(city.format!==undefined && city.format!==1 && city.format!==CITY_FORMAT)
+      throw new Error(`Unsupported city format ${city.format}`);
     this.city=city;
-    this.nodes=new Map(city.nodes.map(([id,x,y,z,flags])=>[id,{id,x,y,z,flags,out:[],roads:[],rail:[]}]));
+    this.nodes=new Map(city.nodes.map(([id,x,y,z,flags,buildingId,type,links])=>
+      [id,{id,x,y,z,flags,buildingId,type,links,out:[],roads:[],rail:[]}]));
+    this.segmentsById=new Map(city.segments.map(s=>[s[0],s]));
+    this.lanesById=new Map((city.lanes??[]).map(l=>[l.id,l]));
+    this.buildingsById=new Map(city.buildings.map(b=>[b[0],b]));
     this.roads=[];this.tracks=[];this.edges=[];this.grid=new Grid(40);this.blocks=new Grid(65);
     for(const rec of city.buildings){
       const box=footprint(rec);
       if(box)this.blocks.add(box);
     }
-    for(const [id,na,nb,flags,dx,dz,ex,ez,density,seed,type] of city.segments){
+    for(const [id,na,nb,flags,dx,dz,ex,ez,density,seed,type,links] of city.segments){
       const road=/road|highway|expressway/i.test(type),rail=/metro.*track|train.*track/i.test(type);
       if(!road&&!rail)continue;
       const a=this.nodes.get(na),b=this.nodes.get(nb);
@@ -198,7 +213,7 @@ export class World {
       const elevated=/bridge|elevated/i.test(type),slope=/slope/i.test(type);
       const width=road?(lanes*3.55*(one?.5:1)+(highway?1.36:.85)):4.2;
       const limit=highway?(ramp?60:110):lanes>=2?60:/gravel/i.test(type)?30:40;
-      const seg={id,a,b,pts,len,mid,flags,density,seed,type,highway,ramp,one,lanes,tunnel,elevated,slope,width,limit};
+      const seg={id,a,b,pts,len,mid,flags,density,seed,type,highway,ramp,one,lanes,tunnel,elevated,slope,width,limit,links};
       if(rail){
         this.tracks.push(seg);
         if(type.includes('Metro')) {edge(seg,false,'rail');edge(seg,true,'rail');}
@@ -221,6 +236,48 @@ export class World {
     const street=this.roads.find(r=>r.id===33549&&city.source==='BigDog')||this.roads.find(r=>r.type.includes('Medium Road')&&!r.tunnel)||this.roads[0];
     const pick=(id,fn)=>this.roads.find(r=>r.id===id&&city.source==='BigDog')||this.roads.find(fn);
     this.starts={Downtown:street,Expressway:pick(25,r=>r.highway&&!r.ramp&&!r.tunnel),Tunnel:pick(6848,r=>r.tunnel&&r.highway)||this.roads.find(r=>r.tunnel)};
+  }
+  // Includes pedestrian and other non-driving lanes, in the original linked order.
+  segmentLanes(segmentId) {
+    const result=[],seen=new Set();
+    let id=this.segmentsById.get(segmentId)?.[11]?.firstLane;
+    while(id){
+      const lane=this.lanesById.get(id);
+      if(seen.has(id) || lane?.segmentId!==segmentId)throw new Error(`Invalid lane chain for segment ${segmentId}`);
+      seen.add(id);
+      result.push(lane);
+      id=lane.nextLane;
+    }
+    return result;
+  }
+  // A node can host its own support building while belonging to a station's
+  // network. Follow the owner's chain independently of node.buildingId.
+  buildingNodes(buildingId) {
+    const result=[],seen=new Set();
+    let id=this.buildingsById.get(buildingId)?.[9]?.netNode;
+    while(id){
+      const node=this.nodes.get(id);
+      if(!node || seen.has(id))throw new Error(`Invalid node chain for building ${buildingId}`);
+      seen.add(id);
+      result.push(node);
+      id=node.links.nextBuildingNode;
+    }
+    return result;
+  }
+  treeType(index) {
+    return this.city.treePrefabs?.[this.city.treeTypes?.[index]]??null;
+  }
+  resourceAt(p,layer) {
+    const grid=this.city.resources;
+    return grid?.layers[layer]?.[cellAt(grid,p)]??null;
+  }
+  districtAt(p,park=false) {
+    const grid=this.city.districts;
+    return grid?.[park?'parks':'districts'].primary[cellAt(grid,p)]??null;
+  }
+  areaAt(p) {
+    const grid=this.city.areas,id=cellAt(grid,p);
+    return id<0?null:{id,order:grid.grid[id]};
   }
   height(p,data=this.city.terrain){
     const x=clamp(p.x/16+540,0,1079.999),z=clamp(540-p.z/16,0,1079.999);
